@@ -316,11 +316,25 @@ jobs:
               result = subprocess.run(['apt-get', 'source', '--download-only', name + '=' + version], cwd=dest, capture_output=True, text=True)
               if result.returncode and name == 'expat':
                   import urllib.request
-                  base = 'https://launchpad.net/ubuntu/+source/expat/' + version + '/+files/'
+                  bases = [
+                      'https://snapshot.ubuntu.com/ubuntu/20261208T120000Z/pool/main/e/expat/',
+                      'https://snapshot.ubuntu.com/ubuntu/20261212T120000Z/pool/main/e/expat/',
+                      'https://security.ubuntu.com/ubuntu/pool/main/e/expat/',
+                      'https://archive.ubuntu.com/ubuntu/pool/main/e/expat/',
+                      'https://launchpad.net/ubuntu/+source/expat/' + version + '/+files/',
+                  ]
+                  def retrieve(filename):
+                      errors = []
+                      for base in bases:
+                          try:
+                              with urllib.request.urlopen(base + filename, timeout=45) as response:
+                                  return response.read()
+                          except Exception as exc:
+                              errors.append(base + str(exc))
+                      raise RuntimeError('; '.join(errors))
                   dsc = 'expat_' + version.split(':')[-1] + '.dsc'
                   try:
-                      with urllib.request.urlopen(base + dsc, timeout=120) as response:
-                          data = response.read()
+                      data = retrieve(dsc)
                       manifest = data.decode('utf-8')
                       assert 'Version: ' + version in manifest.splitlines()
                       lines = manifest.splitlines()
@@ -330,8 +344,7 @@ jobs:
                               break
                           digest, size, filename = line.split()
                           assert Path(filename).name == filename
-                          with urllib.request.urlopen(base + filename, timeout=120) as response:
-                              payload = response.read()
+                          payload = retrieve(filename)
                           assert len(payload) == int(size) and hashlib.sha256(payload).hexdigest() == digest
                           entries.append((filename, payload))
                       assert entries
