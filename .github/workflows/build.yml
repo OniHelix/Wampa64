@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'Wampa64_GitHub_Source.zip'
+      - 'Wampa64_D6_Source.zip'
       - '.github/workflows/build.yml'
 
 permissions:
@@ -49,8 +49,8 @@ jobs:
       - name: Extract Wampa64 source
         shell: bash
         run: |
-          test -s Wampa64_GitHub_Source.zip
-          python -m zipfile -e Wampa64_GitHub_Source.zip app
+          test -s Wampa64_D6_Source.zip
+          python -m zipfile -e Wampa64_D6_Source.zip app
           test -s app/Wampa64_GUI.py
           test -s app/version_patches/versions.json
           test -s app/native/encoder.c
@@ -145,4 +145,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "d5-build-${{ github.run_id }}" release/* --target "${{ github.sha }}" --title "Wampa64 D5 standalone test build" --notes "Standalone packaging test; runtime validation pending." --draft --prerelease
+          gh release create "d6-build-${{ github.run_id }}" release/* --target "${{ github.sha }}" --title "Wampa64 D6 standalone test build" --notes "Main executable integration; Windows end-to-end validation pending." --draft --prerelease
