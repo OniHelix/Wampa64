@@ -89,18 +89,19 @@ jobs:
           import hashlib, json, urllib.request
           import importlib.metadata as md
           from pathlib import Path
-          version = md.version('pygame-ce')
-          with urllib.request.urlopen(f'https://pypi.org/pypi/pygame-ce/{version}/json', timeout=60) as response:
-              metadata = json.load(response)
-          source = next(x for x in metadata['urls'] if x['packagetype'] == 'sdist')
-          with urllib.request.urlopen(source['url'], timeout=120) as response:
-              data = response.read()
-          if hashlib.sha256(data).hexdigest() != source['digests']['sha256']:
-              raise RuntimeError('Pygame source checksum mismatch')
-          dest = Path('licensing/source')
-          dest.mkdir(parents=True, exist_ok=True)
-          (dest / Path(source['filename']).name).write_bytes(data)
-          (dest / 'provenance.json').write_text(json.dumps(source, indent=2))
+          for package in ('pygame-ce', 'numpy', 'pyinstaller'):
+              version = md.version(package)
+              with urllib.request.urlopen(f'https://pypi.org/pypi/{package}/{version}/json', timeout=60) as response:
+                  metadata = json.load(response)
+              source = next(x for x in metadata['urls'] if x['packagetype'] == 'sdist')
+              with urllib.request.urlopen(source['url'], timeout=120) as response:
+                  data = response.read()
+              if hashlib.sha256(data).hexdigest() != source['digests']['sha256']:
+                  raise RuntimeError(package + ' source checksum mismatch')
+              dest = Path('licensing/source') / package
+              dest.mkdir(parents=True, exist_ok=True)
+              (dest / Path(source['filename']).name).write_bytes(data)
+              (dest / 'provenance.json').write_text(json.dumps(source, indent=2))
           PY
           python -m pip freeze --all > licensing/installed-versions.txt
           python - <<'PY'
@@ -119,22 +120,15 @@ jobs:
                           shutil.copyfile(src, dest / (str(i) + '-' + f.name))
           (root / 'python-version.txt').write_text(sys.version)
           import tarfile
-          for archive in (root / 'source').glob('*.tar.gz'):
+          for archive in (root / 'source').rglob('*.tar.gz'):
               with tarfile.open(archive) as t:
                   for member in t.getmembers():
                       if member.isfile() and any(x in Path(member.name).name.lower() for x in ('license','licence','copying','copyright','notice')):
-                          dest = root / 'pygame-source-notices' / member.name
+                          dest = root / 'source-notices' / member.name
                           if '..' not in Path(member.name).parts and not Path(member.name).is_absolute():
                               dest.parent.mkdir(parents=True, exist_ok=True)
                               dest.write_bytes(t.extractfile(member).read())
           PY
-
-      - name: Upload licensing inventory for review
-        uses: actions/upload-artifact@v4
-        with:
-          name: licensing-${{ matrix.archive }}
-          path: app/licensing/
-          if-no-files-found: error
 
       - name: Package standalone application
         shell: bash
@@ -166,6 +160,37 @@ jobs:
           else
             test -x app/dist/Wampa64
           fi
+
+      - name: Record actual packaged native dependencies
+        shell: bash
+        working-directory: app
+        run: |
+          cp build/Wampa64/Analysis-00.toc licensing/
+          python - <<'PY'
+          import ast, hashlib, json
+          from pathlib import Path
+          import sys
+          records = []
+          def walk(x):
+              if isinstance(x, (tuple, list)):
+                  if len(x) == 3 and all(isinstance(v, str) for v in x) and x[2] in ('BINARY', 'EXTENSION'):
+                      p = Path(x[1])
+                      if p.is_file():
+                          records.append(dict(name=x[0], source=x[1], kind=x[2], sha256=hashlib.sha256(p.read_bytes()).hexdigest()))
+                  else:
+                      for v in x:
+                          walk(v)
+          walk(ast.literal_eval(Path('licensing/Analysis-00.toc').read_text(encoding='utf-8')))
+          assert records, 'No native dependencies found'
+          Path('licensing/native-binaries.json').write_text(json.dumps(records, indent=2))
+          PY
+
+      - name: Upload licensing inventory for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: licensing-${{ matrix.archive }}
+          path: app/licensing/
+          if-no-files-found: error
 
       - name: Prepare direct download
         shell: bash
