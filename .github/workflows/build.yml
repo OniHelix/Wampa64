@@ -466,6 +466,25 @@ jobs:
           (dest/'revision.json').write_text(json.dumps({'repository':url,'revision':revision,'tag':version},indent=2))
           PY
 
+      - name: Archive Windows pygame SDL_image fork
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: app
+        run: |
+          set -euo pipefail
+          dest="$PWD/licensing/source/pygame-windows-sdl-image"
+          mkdir -p "$dest"
+          git clone --branch 2.8.12-pgce --single-branch https://github.com/pygame-community/SDL_image.git "$RUNNER_TEMP/pygame-sdl-image"
+          cd "$RUNNER_TEMP/pygame-sdl-image"
+          test "$(git rev-parse HEAD)" = fb982179c6ddc01b66b8e2fd4d8b1ded10d3814a
+          git submodule update --init --recursive
+          git rev-parse HEAD > "$dest/revision.txt"
+          git submodule status --recursive > "$dest/submodules.txt"
+          tar --exclude=.git -czf "$dest/SDL_image-2.8.12-pgce.tar.gz" .
+          cd "$dest"
+          sha256sum SDL_image-2.8.12-pgce.tar.gz > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
       - name: Collect recipe-pinned SDL and native sources
         shell: bash
         working-directory: app
