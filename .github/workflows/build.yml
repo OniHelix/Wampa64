@@ -384,6 +384,46 @@ jobs:
           (dest/'revision.json').write_text(json.dumps({'repository':url,'revision':revision,'tag':version},indent=2))
           PY
 
+      - name: Collect recipe-pinned SDL and native sources
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import hashlib, json, urllib.request
+          from pathlib import Path
+          root = Path('pygame-upstream-review/buildconfig/manylinux-build/docker_base')
+          dest = Path('licensing/source/pygame-native')
+          dest.mkdir(parents=True, exist_ok=True)
+          urls = {
+              'SDL2-2.32.10.tar.gz': 'https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz',
+              'SDL2_image-2.8.12.tar.gz': 'https://github.com/libsdl-org/SDL_image/releases/download/release-2.8.12/SDL2_image-2.8.12.tar.gz',
+              'SDL2_mixer-2.8.2.tar.gz': 'https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.8.2/SDL2_mixer-2.8.2.tar.gz',
+              'SDL2_ttf-2.24.0.tar.gz': 'https://github.com/libsdl-org/SDL_ttf/releases/download/release-2.24.0/SDL2_ttf-2.24.0.tar.gz',
+              'freetype-2.14.3.tar.gz': 'https://github.com/pygame-community/pygame-ce/releases/download/2.1.3/freetype-2.14.3.tar.gz',
+              'harfbuzz-14.3.0.tar.xz': 'https://github.com/harfbuzz/harfbuzz/releases/download/14.3.0/harfbuzz-14.3.0.tar.xz',
+              'portmidi-2.0.7.tar.gz': 'https://github.com/PortMidi/portmidi/archive/refs/tags/v2.0.7.tar.gz',
+          }
+          checksums = {}
+          for manifest in root.rglob('*.sha512'):
+              for line in manifest.read_text().splitlines():
+                  fields = line.split()
+                  if len(fields) == 2 and len(fields[0]) == 128:
+                      checksums[Path(fields[1].lstrip('*')).name] = fields[0]
+          results = []
+          for name, url in urls.items():
+              record = dict(name=name, url=url, success=False)
+              try:
+                  with urllib.request.urlopen(url, timeout=120) as response:
+                      data = response.read()
+                  assert hashlib.sha512(data).hexdigest() == checksums[name], 'Upstream recipe checksum mismatch'
+                  (dest / name).write_bytes(data)
+                  record.update(success=True, sha512=checksums[name], sha256=hashlib.sha256(data).hexdigest())
+              except Exception as exc:
+                  record['error'] = str(exc)
+              results.append(record)
+          (dest / 'results.json').write_text(json.dumps(results, indent=2))
+          PY
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
