@@ -836,6 +836,54 @@ jobs:
           (root/'macos-native-recipe-correspondence.json').write_text(json.dumps(dict(recipe_sha256=hashlib.sha256(recipe.read_bytes()).hexdigest(),recipes=rows,status='recipe evidence; binary build provenance not independently established'),indent=2))
           PY
 
+      - name: Verify macOS wheel publisher revision and recipe source coverage
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import json, hashlib, urllib.request, base64, re
+          from pathlib import Path
+          from cryptography import x509
+          from cryptography.x509.oid import ObjectIdentifier
+          root = Path('licensing')
+          wheel = next(w for w in json.loads((root/'wheel-binary-correspondence.json').read_text())['wheels'] if w['project']=='pygame-ce')
+          report = dict(wheel=wheel)
+          try:
+              url = 'https://pypi.org/integrity/pygame-ce/'+wheel['version']+'/'+wheel['filename']+'/provenance'
+              with urllib.request.urlopen(url,timeout=60) as response:
+                  provenance = json.load(response)
+              (root/'pygame-wheel-publisher-provenance.json').write_text(json.dumps(provenance,indent=2))
+              revisions = set()
+              for bundle in provenance.get('attestation_bundles',[]):
+                  if bundle.get('publisher',{}).get('repository','').lower() != 'pygame-community/pygame-ce':
+                      continue
+                  for attestation in bundle.get('attestations',[]):
+                      cert = x509.load_der_x509_certificate(base64.b64decode(attestation['verification_material']['certificate']))
+                      raw = cert.extensions.get_extension_for_oid(ObjectIdentifier('1.3.6.1.4.1.57264.1.13')).value.value
+                      revisions.update(x.decode() for x in re.findall(rb'[0-9a-f]{40}',raw))
+              revision = json.loads((root/'source/pygame-upstream/revision.json').read_text())['revision']
+              report.update(publisher_revisions=sorted(revisions),archived_revision=revision,revision_matches=revisions=={revision})
+          except Exception as exc:
+              report['provenance_error']=str(exc)
+          recipes = json.loads((root/'macos-native-recipe-correspondence.json').read_text())['recipes']
+          sources = root/'source/pygame-native'
+          coverage = []
+          for recipe in recipes:
+              for manifest in recipe['manifests']:
+                  for line in manifest['contents'].splitlines():
+                      fields = line.split()
+                      if len(fields)!=2 or len(fields[0])!=128:
+                          continue
+                      name = Path(fields[1].lstrip('*')).name
+                      p = sources/name
+                      coverage.append(dict(recipe=recipe['script'],source=name,verified=p.is_file() and hashlib.sha512(p.read_bytes()).hexdigest()==fields[0]))
+          report['recipe_source_coverage']=coverage
+          report['status']='publisher metadata and source checksum evidence; not a reproducible binary build verification'
+          (root/'macos-source-verification.json').write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2))
+          PY
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
