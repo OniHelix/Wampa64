@@ -314,6 +314,118 @@ jobs:
               dest = root / 'source' / 'ubuntu' / name
               dest.mkdir(parents=True, exist_ok=True)
               result = subprocess.run(['apt-get', 'source', '--download-only', name + '=' + version], cwd=dest, capture_output=True, text=True)
+              if result.returncode and name == 'expat':
+                  # The exact security revision may be absent from the runner's APT index.
+                  import urllib.request, re
+                  base = 'https://launchpad.net/ubuntu/+source/expat/' + version + '/+files/'
+                  dsc = 'expat_' + version.split(':')[-1] + '.dsc'
+                  try:
+                      with urllib.request.urlopen(base + dsc, timeout=120) as response:
+                          data = response.read()
+                      manifest = data.decode('utf-8')
+                      assert re.search(r'^Version: ' + re.escape(version) + r'
+              results.append(dict(package=name, version=version, success=result.returncode == 0 and any(p['name'].endswith('.dsc') for p in files), files=files, diagnostic=result.stderr))
+          (root / 'ubuntu-source-archive-results.json').write_text(json.dumps(results, indent=2))
+          PY
+
+      - name: Archive upstream native dependency build recipes
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import importlib.metadata as md
+          import subprocess, json
+          from pathlib import Path
+          version = md.version('pygame-ce')
+          url = 'https://github.com/pygame-community/pygame-ce.git'
+          dest = Path('licensing/source/pygame-upstream')
+          dest.mkdir(parents=True, exist_ok=True)
+          repo = Path('pygame-upstream-review')
+          subprocess.run(['git','clone','--depth','1','--branch',version,url,str(repo)],check=True)
+          subprocess.run(['git','-C',str(repo),'submodule','update','--init','--recursive'],check=True)
+          submodules = subprocess.check_output(['git','-C',str(repo),'submodule','status','--recursive'],text=True)
+          (dest/'submodules.txt').write_text(submodules)
+          import tarfile
+          with tarfile.open(dest/'upstream-with-submodules.tar.gz','w:gz') as archive:
+              archive.add(repo,arcname='pygame-ce',filter=lambda member: None if '.git' in Path(member.name).parts else member)
+          revision = subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()
+          subprocess.run(['git','-C',str(repo),'archive','--format=tar.gz','-o',str((dest/'upstream.tar.gz').resolve()),'HEAD'],check=True)
+          (dest/'revision.json').write_text(json.dumps({'repository':url,'revision':revision,'tag':version},indent=2))
+          PY
+
+      - name: Upload licensing inventory for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: licensing-${{ matrix.archive }}
+          path: app/licensing/
+          if-no-files-found: error
+
+      - name: Prepare direct download
+        shell: bash
+        working-directory: app
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          mkdir -p release
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            (cd dist && ditto -c -k --sequesterRsrc --keepParent Wampa64.app "../release/${ARCHIVE}.zip")
+          elif [ "${{ runner.os }}" = "Windows" ]; then
+            cp dist/Wampa64.exe release/Wampa64-Windows-x64.exe
+          else
+            cp dist/Wampa64 release/Wampa64-Linux-x64
+          fi
+
+      - name: Upload standalone build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: app/release/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          pattern: Wampa64-*
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          path: license-inventories
+          pattern: licensing-*
+      - name: Assemble licensing download
+        run: |
+          python -m zipfile -c release/Wampa64-Licenses.zip license-inventories
+          python -m zipfile -t release/Wampa64-Licenses.zip
+      - name: Prepare draft prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "d6-build-${{ github.run_id }}" release/* --target "${{ github.sha }}" --title "Wampa64 D6 standalone test build" --notes "Windows D6 validated; licensing archive included for review. Native corresponding-source audit pending." --draft --prerelease
+, manifest, re.M)
+                      block = manifest.split('Checksums-Sha256:\n', 1)[1]
+                      entries = []
+                      for line in block.splitlines():
+                          if not line.startswith(' '):
+                              break
+                          digest, size, filename = line.split()
+                          assert Path(filename).name == filename
+                          with urllib.request.urlopen(base + filename, timeout=120) as response:
+                              payload = response.read()
+                          assert len(payload) == int(size) and hashlib.sha256(payload).hexdigest() == digest
+                          entries.append((filename, payload))
+                      assert entries
+                      for filename, payload in entries:
+                          (dest / filename).write_bytes(payload)
+                      (dest / dsc).write_bytes(data)
+                      result = subprocess.CompletedProcess([], 0, '', 'Exact Launchpad source archive retrieved and checked against DSC SHA256 manifest')
+                  except Exception as exc:
+                      result = subprocess.CompletedProcess([], 1, '', result.stderr + '\nLaunchpad fallback: ' + str(exc))
               files = [dict(name=p.name, sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in sorted(dest.iterdir()) if p.is_file()]
               results.append(dict(package=name, version=version, success=result.returncode == 0 and any(p['name'].endswith('.dsc') for p in files), files=files, diagnostic=result.stderr))
           (root / 'ubuntu-source-archive-results.json').write_text(json.dumps(results, indent=2))
