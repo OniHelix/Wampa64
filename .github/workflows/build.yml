@@ -94,6 +94,7 @@ jobs:
         shell: bash
         run: |
           test -d app/dist/Wampa64.app
+          python -c "import plistlib; from pathlib import Path; p=Path('app/dist/Wampa64.app/Contents/Info.plist'); d=plistlib.loads(p.read_bytes()); d.update(CFBundleShortVersionString='1.0.0', CFBundleVersion='1.0.0'); p.write_bytes(plistlib.dumps(d)); assert plistlib.loads(p.read_bytes())['CFBundleShortVersionString']=='1.0.0'"
           codesign --force --deep --sign - app/dist/Wampa64.app
           codesign --verify --deep --strict --verbose=2 app/dist/Wampa64.app
 
