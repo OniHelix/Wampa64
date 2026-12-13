@@ -475,6 +475,57 @@ jobs:
           (root / 'python-native-runtime.json').write_text(json.dumps(info,indent=2), encoding='utf-8')
           PY
 
+      - name: Collect version-matched Python and NumPy native source candidates
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import json, hashlib, urllib.request, subprocess, re, tempfile
+          from pathlib import Path
+          root = Path('licensing')
+          out = root / 'source' / 'runtime-native'
+          out.mkdir(parents=True, exist_ok=True)
+          info = json.loads((root / 'python-native-runtime.json').read_text())
+          ssl = info['openssl'].split()[1]
+          tcl = info['tcl']
+          zlib = info['zlib_runtime']
+          expat = info['expat'].split('_')[-1]
+          urls = {
+              'openssl-'+ssl+'.tar.gz': 'https://github.com/openssl/openssl/releases/download/openssl-'+ssl+'/openssl-'+ssl+'.tar.gz',
+              'tcl'+tcl+'-src.tar.gz': 'https://downloads.sourceforge.net/tcl/tcl'+tcl+'-src.tar.gz',
+              'tk'+tcl+'-src.tar.gz': 'https://downloads.sourceforge.net/tcl/tk'+tcl+'-src.tar.gz',
+              'zlib-'+zlib+'.tar.gz': 'https://zlib.net/fossils/zlib-'+zlib+'.tar.gz',
+              'expat-'+expat+'.tar.xz': 'https://github.com/libexpat/libexpat/releases/download/R_'+expat.replace('.','_')+'/expat-'+expat+'.tar.xz',
+          }
+          results = []
+          for name,url in urls.items():
+              try:
+                  with urllib.request.urlopen(url, timeout=120) as response:
+                      data = response.read()
+                  (out/name).write_bytes(data)
+                  results.append(dict(name=name,url=url,sha256=hashlib.sha256(data).hexdigest(),status='downloaded candidate'))
+              except Exception as e:
+                  results.append(dict(name=name,url=url,status='failed',error=str(e)))
+          report = (root/'numpy-runtime.txt').read_text()
+          match = re.search(r'"name": "scipy-openblas".*?"version": "([^"]+)"',report,re.S)
+          if match:
+              version = match.group(1)
+              try:
+                  with tempfile.TemporaryDirectory() as tmp:
+                      tree = Path(tmp)/'openblas-libs'
+                      subprocess.run(['git','clone','--depth','1','--branch','v'+version,'--recurse-submodules','https://github.com/MacPython/openblas-libs.git',str(tree)],check=True)
+                      revision = subprocess.check_output(['git','-C',str(tree),'rev-parse','HEAD'],text=True).strip()
+                      submodules = subprocess.check_output(['git','-C',str(tree),'submodule','status','--recursive'],text=True)
+                      import tarfile
+                      archive = out/('openblas-libs-'+version+'.tar.gz')
+                      with tarfile.open(archive,'w:gz') as tar:
+                          tar.add(tree,arcname='openblas-libs',filter=lambda x: None if '.git' in Path(x.name).parts else x)
+                      results.append(dict(name=archive.name,revision=revision,submodules=submodules,sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),status='tagged build source candidate'))
+              except Exception as e:
+                  results.append(dict(name='openblas-libs-'+version,status='failed',error=str(e)))
+          (out/'results.json').write_text(json.dumps(results,indent=2),encoding='utf-8')
+          PY
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
