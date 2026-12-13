@@ -884,6 +884,59 @@ jobs:
           print(json.dumps(report,indent=2))
           PY
 
+      - name: Preserve rebuild inputs and test modified-library packaging
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import shutil, subprocess, sys, json
+          from pathlib import Path
+          out = Path('licensing/rebuild')
+          out.mkdir(parents=True,exist_ok=True)
+          shutil.copy2('Wampa64.spec',out/'Wampa64.spec')
+          shutil.copy2('../Wampa64_D6_Source.zip',out/'Wampa64_D6_Source.zip')
+          shutil.copy2('../.github/workflows/build.yml',out/'build.yml')
+          shutil.copy2('requirements.txt',out/'requirements.txt')
+          shutil.copy2('licensing/installed-versions.txt',out/'installed-versions.txt')
+          script = """import argparse, subprocess, sys
+          from pathlib import Path
+          p = argparse.ArgumentParser()
+          p.add_argument('--wheel', required=True, help='Path to locally rebuilt compatible library wheel')
+          p.add_argument('--spec', default='Wampa64.spec')
+          p.add_argument('--dist', default='dist-modified')
+          a = p.parse_args()
+          subprocess.check_call([sys.executable,'-m','pip','install','--no-deps','--force-reinstall',str(Path(a.wheel).resolve())])
+          subprocess.check_call([sys.executable,'-m','PyInstaller','--clean','--noconfirm','--distpath',a.dist,'--workpath','build-modified',a.spec])
+          """
+          (out/'rebuild.py').write_text(script)
+          (out/'README.txt').write_text("""Modified-library rebuilding
+          Extract Wampa64_D6_Source.zip into a separate directory. Use the matching
+          operating system, architecture and Python version in installed-versions.txt.
+          Follow build.yml for compiler, native dependencies, codec build and Python
+          dependency setup. Use the archived platform-specific Wampa64.spec, reviewing
+          any absolute runner paths and replacing them with local equivalents.
+          Build your modified library from the supplied source and recipes into a
+          compatible wheel. Copy rebuild.py and the spec into the extracted application
+          directory and run: python rebuild.py --wheel /path/to/modified.whl
+          The rebuilt application is written to dist-modified. For a native dependency,
+          rebuild its parent wheel with the modified native library before this step.
+          No permission is withheld for modification or reverse engineering necessary
+          to debug modifications to LGPL-covered libraries.
+          The packaging test below is a Python-level Pygame modification test only;
+          it does not establish successful replacement of every native library.
+          """)
+          import pygame
+          package = Path(pygame.__file__)
+          original = package.read_bytes()
+          try:
+              package.write_bytes(original+b'\nWAMPA64_REBUILD_TEST_MARKER = "modified-library-test"\n')
+              subprocess.check_call([sys.executable,'-c','import pygame; assert pygame.WAMPA64_REBUILD_TEST_MARKER == "modified-library-test"'])
+              subprocess.check_call([sys.executable,'-m','PyInstaller','--clean','--noconfirm','--distpath','dist-rebuild-test','--workpath','build-rebuild-test','Wampa64.spec'])
+              (out/'packaging-test.json').write_text(json.dumps(dict(modified_pygame_import=True,modified_environment_packaging=True,native_replacement_tested=False),indent=2))
+          finally:
+              package.write_bytes(original)
+          PY
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
