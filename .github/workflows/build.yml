@@ -333,6 +333,12 @@ jobs:
           dest.mkdir(parents=True, exist_ok=True)
           repo = Path('pygame-upstream-review')
           subprocess.run(['git','clone','--depth','1','--branch',version,url,str(repo)],check=True)
+          subprocess.run(['git','-C',str(repo),'submodule','update','--init','--recursive'],check=True)
+          submodules = subprocess.check_output(['git','-C',str(repo),'submodule','status','--recursive'],text=True)
+          (dest/'submodules.txt').write_text(submodules)
+          import tarfile
+          with tarfile.open(dest/'upstream-with-submodules.tar.gz','w:gz') as archive:
+              archive.add(repo,arcname='pygame-ce',filter=lambda member: None if '.git' in Path(member.name).parts else member)
           revision = subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()
           subprocess.run(['git','-C',str(repo),'archive','--format=tar.gz','-o',str((dest/'upstream.tar.gz').resolve()),'HEAD'],check=True)
           (dest/'revision.json').write_text(json.dumps({'repository':url,'revision':revision,'tag':version},indent=2))
