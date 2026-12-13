@@ -566,6 +566,38 @@ jobs:
           (out/'results.json').write_text(json.dumps(results,indent=2),encoding='utf-8')
           PY
 
+      - name: Match packaged native binaries to original distribution wheels
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import hashlib, json, subprocess, sys, tempfile, zipfile
+          from pathlib import Path
+          import importlib.metadata as md
+          root = Path('licensing')
+          inventory = json.loads((root/'native-binaries.json').read_text())
+          if isinstance(inventory, dict):
+              inventory = inventory.get('binaries', [])
+          matches = {}
+          wheels = []
+          with tempfile.TemporaryDirectory() as tmp:
+              for project in ('pygame-ce','numpy','pyinstaller'):
+                  version = md.version(project)
+                  folder = Path(tmp)/project
+                  folder.mkdir()
+                  subprocess.run([sys.executable,'-m','pip','download','--no-deps','--only-binary=:all:','--dest',str(folder),project+'=='+version],check=True)
+                  wheel = next(folder.glob('*.whl'))
+                  wheels.append(dict(project=project,version=version,filename=wheel.name,sha256=hashlib.sha256(wheel.read_bytes()).hexdigest()))
+                  with zipfile.ZipFile(wheel) as z:
+                      for item in z.infolist():
+                          if item.is_dir():
+                              continue
+                          digest = hashlib.sha256(z.read(item)).hexdigest()
+                          matches.setdefault(digest,[]).append(dict(project=project,wheel=wheel.name,member=item.filename))
+          rows = [dict(binary=b, wheel_matches=matches.get(b.get('sha256'),[])) for b in inventory]
+          (root/'wheel-binary-correspondence.json').write_text(json.dumps(dict(wheels=wheels,binaries=rows),indent=2),encoding='utf-8')
+          PY
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
