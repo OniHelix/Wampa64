@@ -699,6 +699,49 @@ jobs:
           (root/'wheel-binary-correspondence.json').write_text(json.dumps(dict(wheels=wheels,binaries=rows),indent=2),encoding='utf-8')
           PY
 
+      - name: Match Windows native DLLs to upstream prebuilt packages
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import hashlib, json, runpy, tempfile, urllib.request, zipfile
+          from pathlib import Path
+          root = Path('licensing')
+          dest = root/'windows-prebuilt-provenance'
+          dest.mkdir(exist_ok=True)
+          recipe = Path('pygame-upstream-review/buildconfig/download_win_prebuilt.py')
+          urls = runpy.run_path(str(recipe))['get_urls'](x86=False,x64=True)
+          records = json.loads((root/'native-binaries.json').read_text())
+          index = {}
+          packages = []
+          with tempfile.TemporaryDirectory() as tmp:
+              for url, expected in urls:
+                  if 'SDL3' in url:
+                      continue
+                  name = url.rsplit('/',1)[-1]
+                  p = Path(tmp)/name
+                  urllib.request.urlretrieve(url,p)
+                  data = p.read_bytes()
+                  assert hashlib.sha1(data).hexdigest() == expected, name
+                  packages.append(dict(url=url,sha1=expected,sha256=hashlib.sha256(data).hexdigest()))
+                  with zipfile.ZipFile(p) as z:
+                      for member in z.namelist():
+                          if member.lower().endswith('.dll'):
+                              digest = hashlib.sha256(z.read(member)).hexdigest()
+                              index.setdefault(digest,[]).append(dict(package=name,member=member))
+                          elif not member.endswith('/') and any(t in Path(member).name.lower() for t in ('license','copying','copyright','version','readme')):
+                              target = dest/name/Path(member)
+                              if '..' not in target.parts and not Path(member).is_absolute():
+                                  target.parent.mkdir(parents=True,exist_ok=True)
+                                  target.write_bytes(z.read(member))
+          rows = [dict(binary=r,prebuilt_matches=index.get(r.get('sha256'),[])) for r in records if r['name'].lower().endswith('.dll')]
+          (dest/'correspondence.json').write_text(json.dumps(dict(packages=packages,binaries=rows),indent=2),encoding='utf-8')
+          for row in rows:
+              print(row['binary']['name'],json.dumps(row['prebuilt_matches']))
+          print('Prebuilt DLL matches:',sum(bool(r['prebuilt_matches']) for r in rows),'of',len(rows))
+          PY
+
       - name: Audit Microsoft runtime redistribution provenance
         if: runner.os == 'Windows'
         shell: bash
