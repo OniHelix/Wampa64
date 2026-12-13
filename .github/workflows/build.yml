@@ -1,0 +1,126 @@
+name: Build Wampa64
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Wampa64_GitHub_Source.zip'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            runner: windows-2022
+            archive: Wampa64-Windows-x64
+          - name: Linux x64
+            runner: ubuntu-22.04
+            archive: Wampa64-Linux-x64
+          - name: macOS Intel
+            runner: macos-15-intel
+            archive: Wampa64-macOS-Intel
+          - name: macOS Apple Silicon
+            runner: macos-15
+            archive: Wampa64-macOS-Apple-Silicon
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Linux GUI runtime libraries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk libasound2 libgl1 libx11-6 libxext6 libxrender1 libxrandr2 libxcursor1 libxi6 xvfb
+
+      - name: Extract Wampa64 source
+        shell: bash
+        run: |
+          test -s Wampa64_GitHub_Source.zip
+          python -m zipfile -e Wampa64_GitHub_Source.zip app
+          test -s app/Wampa64_GUI.py
+          test -s app/version_patches/versions.json
+          test -s app/native/encoder.c
+          test -s app/native/reference.c
+          python -m compileall -q app
+
+      - name: Build Linux audio codec
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cc -shared -fPIC -O2 -o app/native/audio_codec.so app/native/encoder.c app/native/reference.c
+
+      - name: Build macOS audio codec
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          clang -dynamiclib -O2 -o app/native/audio_codec.dylib app/native/encoder.c app/native/reference.c
+          file app/native/audio_codec.dylib
+
+      - name: Install packaging dependencies
+        shell: bash
+        working-directory: app
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "pyinstaller>=6.11,<7"
+          python -c "import tkinter, pygame, numpy; print('GUI and audio imports OK')"
+
+      - name: Package standalone application
+        shell: bash
+        working-directory: app
+        run: |
+          python -m PyInstaller --clean --noconfirm Wampa64.spec
+
+      - name: Ad-hoc sign macOS application
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          test -d app/dist/Wampa64.app
+          codesign --force --deep --sign - app/dist/Wampa64.app
+          codesign --verify --deep --strict --verbose=2 app/dist/Wampa64.app
+
+      - name: Check packaged application
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            test -s app/dist/Wampa64.app/Contents/MacOS/Wampa64
+          elif [ "${{ runner.os }}" = "Windows" ]; then
+            test -s app/dist/Wampa64/Wampa64.exe
+          else
+            test -x app/dist/Wampa64/Wampa64
+          fi
+
+      - name: Create platform archive
+        shell: bash
+        working-directory: app
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          mkdir -p release
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            (cd dist && ditto -c -k --sequesterRsrc --keepParent Wampa64.app "../release/${ARCHIVE}.zip")
+          else
+            python -c "import shutil,os; shutil.make_archive('release/'+os.environ['ARCHIVE'],'zip','dist')"
+          fi
+          python -c "import os,hashlib,pathlib; p=pathlib.Path('release')/(os.environ['ARCHIVE']+'.zip'); h=hashlib.sha256(p.read_bytes()).hexdigest(); (p.with_suffix('.zip.sha256')).write_text(h+'  '+p.name+'\n'); print(p.name, p.stat().st_size, h)"
+
+      - name: Upload standalone build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: app/release/*
+          if-no-files-found: error
+          retention-days: 30
