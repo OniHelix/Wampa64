@@ -118,7 +118,7 @@ jobs:
           if [ "${{ runner.os }}" = "macOS" ]; then
             (cd dist && ditto -c -k --sequesterRsrc --keepParent Wampa64.app "../release/${ARCHIVE}.zip")
           elif [ "${{ runner.os }}" = "Windows" ]; then
-            cp dist/Wampa64.exe release/Wampa64.exe
+            cp dist/Wampa64.exe release/Wampa64-Windows-x64.exe
           else
             cp dist/Wampa64 release/Wampa64-Linux-x64
           fi
