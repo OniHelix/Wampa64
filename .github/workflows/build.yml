@@ -513,7 +513,33 @@ jobs:
               try:
                   with tempfile.TemporaryDirectory() as tmp:
                       tree = Path(tmp)/'openblas-libs'
-                      subprocess.run(['git','clone','--depth','1','--branch','v'+version,'--recurse-submodules','https://github.com/MacPython/openblas-libs.git',str(tree)],check=True)
+                      import sys
+                      project = 'scipy-openblas64'
+                      with urllib.request.urlopen('https://pypi.org/pypi/'+project+'/'+version+'/json',timeout=60) as response:
+                          release = json.load(response)
+                      wheels = [x for x in release['urls'] if ('win_amd64' in x['filename'] if sys.platform == 'win32' else 'manylinux' in x['filename'] and 'x86_64' in x['filename'])]
+                      if len(wheels) != 1:
+                          raise RuntimeError('Ambiguous OpenBLAS wheel selection')
+                      wheel = wheels[0]
+                      url = 'https://pypi.org/integrity/'+project+'/'+version+'/'+wheel['filename']+'/provenance'
+                      with urllib.request.urlopen(url,timeout=60) as response:
+                          provenance = json.load(response)
+                      (out/'openblas-wheel-provenance.json').write_text(json.dumps(provenance,indent=2))
+                      revisions = set()
+                      for bundle in provenance.get('attestation_bundles',[]):
+                          publisher = bundle.get('publisher',{})
+                          if publisher.get('repository','').lower() != 'macpython/openblas-libs':
+                              continue
+                          revision = publisher.get('sha')
+                          if revision and re.fullmatch('[0-9a-f]{40}',revision):
+                              revisions.add(revision)
+                      if len(revisions) != 1:
+                          raise RuntimeError('No unique publisher commit in wheel provenance')
+                      revision = revisions.pop()
+                      subprocess.run(['git','init',str(tree)],check=True)
+                      subprocess.run(['git','-C',str(tree),'fetch','--depth','1','https://github.com/MacPython/openblas-libs.git',revision],check=True)
+                      subprocess.run(['git','-C',str(tree),'checkout','--detach','FETCH_HEAD'],check=True)
+                      subprocess.run(['git','-C',str(tree),'submodule','update','--init','--recursive'],check=True)
                       revision = subprocess.check_output(['git','-C',str(tree),'rev-parse','HEAD'],text=True).strip()
                       submodules = subprocess.check_output(['git','-C',str(tree),'submodule','status','--recursive'],text=True)
                       import tarfile
