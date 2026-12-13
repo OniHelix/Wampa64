@@ -286,6 +286,39 @@ jobs:
           (dest / 'provenance.json').write_text(json.dumps({'url':url,'sha256':hashlib.sha256(data).hexdigest()},indent=2))
           PY
 
+      - name: Archive exact Ubuntu native source packages
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: app
+        run: |
+          # Enable source repositories matching the runner's binary repositories.
+          for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+            if [ -f "$f" ]; then
+              sudo sed -n 's/^deb /deb-src /p' "$f" | sudo tee -a /etc/apt/sources.list.d/wampa64-source.list >/dev/null
+            fi
+          done
+          for f in /etc/apt/sources.list.d/*.sources; do
+            if [ -f "$f" ]; then
+              sudo sed -i 's/^Types: deb$/Types: deb deb-src/' "$f"
+            fi
+          done
+          sudo apt-get update
+          python - <<'PY'
+          import hashlib, json, subprocess
+          from pathlib import Path
+          root = Path('licensing')
+          packages = json.loads((root / 'native-source-packages.json').read_text())
+          results = []
+          for entry in packages.values():
+              name, version = entry['package'], entry['version']
+              dest = root / 'source' / 'ubuntu' / name
+              dest.mkdir(parents=True, exist_ok=True)
+              result = subprocess.run(['apt-get', 'source', '--download-only', name + '=' + version], cwd=dest, capture_output=True, text=True)
+              files = [dict(name=p.name, sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in sorted(dest.iterdir()) if p.is_file()]
+              results.append(dict(package=name, version=version, success=result.returncode == 0 and any(p['name'].endswith('.dsc') for p in files), files=files, diagnostic=result.stderr))
+          (root / 'ubuntu-source-archive-results.json').write_text(json.dumps(results, indent=2))
+          PY
+
       - name: Archive upstream native dependency build recipes
         shell: bash
         working-directory: app
