@@ -286,6 +286,25 @@ jobs:
           (dest / 'provenance.json').write_text(json.dumps({'url':url,'sha256':hashlib.sha256(data).hexdigest()},indent=2))
           PY
 
+      - name: Archive upstream native dependency build recipes
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import importlib.metadata as md
+          import subprocess, json
+          from pathlib import Path
+          version = md.version('pygame-ce')
+          url = 'https://github.com/pygame-community/pygame-ce.git'
+          dest = Path('licensing/source/pygame-upstream')
+          dest.mkdir(parents=True, exist_ok=True)
+          repo = Path('pygame-upstream-review')
+          subprocess.run(['git','clone','--depth','1','--branch',version,url,str(repo)],check=True)
+          revision = subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()
+          subprocess.run(['git','-C',str(repo),'archive','--format=tar.gz','-o',str((dest/'upstream.tar.gz').resolve()),'HEAD'],check=True)
+          (dest/'revision.json').write_text(json.dumps({'repository':url,'revision':revision,'tag':version},indent=2))
+          PY
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
