@@ -937,6 +937,46 @@ jobs:
               package.write_bytes(original)
           PY
 
+      - name: Test replacement of compiled SDL library in frozen application
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import os, sys, subprocess, json, hashlib, tempfile
+          from pathlib import Path
+          import pygame
+          root = Path('licensing/rebuild')
+          package = Path(pygame.__file__).parent
+          candidates = [p for p in package.rglob('*') if p.is_file() and ('sdl2' in p.name.lower() or 'sdl-2' in p.name.lower()) and ('mixer' in p.name.lower()) and (p.name.lower().endswith(('.dll','.dylib')) or '.so' in p.name)]
+          if not candidates and sys.platform.startswith('linux'):
+              candidates = list((Path(os.environ['RUNNER_TEMP'])/'mixer-install/lib').glob('libSDL2_mixer*.so*'))
+          candidates = [p for p in candidates if not p.is_symlink()]
+          if not candidates:
+              raise RuntimeError('No SDL_mixer replacement candidate')
+          library = candidates[0]
+          original = library.read_bytes()
+          marker = b'WAMPA64_NATIVE_REPLACEMENT_TEST'
+          # A trailing marker changes the binary bytes without changing its ABI.
+          # This tests loading a replacement binary, not recompilation from source.
+          with tempfile.TemporaryDirectory() as tmp:
+              t = Path(tmp)
+              probe = t/'probe.py'
+              probe.write_text("import os, pygame, io, wave\nos.environ['SDL_AUDIODRIVER']='dummy'\npygame.mixer.init()\nb=io.BytesIO()\nwith wave.open(b,'wb') as w:\n w.setparams((1,2,22050,0,'NONE','not compressed')); w.writeframes(bytes(4410))\npygame.mixer.Sound(io.BytesIO(b.getvalue())).play()\nprint('NATIVE_AUDIO_OK',pygame.mixer.get_sdl_mixer_version(),flush=True)\npygame.mixer.quit()\n")
+              try:
+                  library.write_bytes(original+marker)
+                  subprocess.check_call([sys.executable,'-m','PyInstaller','--clean','--noconfirm','--onedir','--name','native-probe','--distpath',str(t/'dist'),'--workpath',str(t/'build'),'--specpath',str(t),'--add-binary',str(library)+os.pathsep+'.',str(probe)])
+                  folder=t/'dist/native-probe'
+                  exe=folder/('native-probe.exe' if sys.platform=='win32' else 'native-probe')
+                  copies=[p for p in folder.rglob(library.name) if p.is_file()]
+                  if not copies:
+                      raise RuntimeError('Replacement library absent from frozen probe')
+                  result=subprocess.run([str(exe)],capture_output=True,text=True,timeout=60,check=True)
+                  assert 'NATIVE_AUDIO_OK' in result.stdout
+                  (root/'native-replacement-test.json').write_text(json.dumps(dict(library=str(library),original_sha256=hashlib.sha256(original).hexdigest(),replacement_sha256=hashlib.sha256(original+marker).hexdigest(),packaged_copies=[str(p.relative_to(folder)) for p in copies],probe_output=result.stdout,scope='frozen audio probe; not proof of loaded binary identity or full GUI execution'),indent=2))
+              finally:
+                  library.write_bytes(original)
+          PY
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
