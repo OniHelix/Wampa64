@@ -78,6 +78,36 @@ jobs:
           python -m pip install -r requirements.txt "pyinstaller>=6.11,<7"
           python -c "import tkinter, pygame, numpy; print('GUI and audio imports OK')"
 
+      - name: Collect dependency licensing inventory
+        shell: bash
+        working-directory: app
+        run: |
+          mkdir -p licensing
+          python -m pip freeze --all > licensing/installed-versions.txt
+          python - <<'PY'
+          import importlib.metadata as md
+          from pathlib import Path
+          import shutil, sys
+          root = Path('licensing')
+          for d in md.distributions():
+              name = d.metadata['Name']
+              dest = root / (name + '-' + d.version)
+              for i, f in enumerate(d.files or []):
+                  if any(x in f.name.lower() for x in ('license', 'licence', 'copying', 'copyright', 'notice')):
+                      src = Path(d.locate_file(f))
+                      if src.is_file():
+                          dest.mkdir(parents=True, exist_ok=True)
+                          shutil.copyfile(src, dest / (str(i) + '-' + f.name))
+          (root / 'python-version.txt').write_text(sys.version)
+          PY
+
+      - name: Upload licensing inventory for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: licensing-${{ matrix.archive }}
+          path: app/licensing/
+          if-no-files-found: error
+
       - name: Package standalone application
         shell: bash
         working-directory: app
@@ -140,6 +170,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: release
+          pattern: Wampa64-*
           merge-multiple: true
       - name: Prepare draft prerelease
         env:
