@@ -75,7 +75,19 @@ jobs:
         working-directory: app
         run: |
           python -m pip install --upgrade pip
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get install -y libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libsdl2-ttf-dev libfreetype6-dev libportmidi-dev
+            mkdir -p licensing/source/pygame-local-build licensing/local-wheels
+            python -m pip download --no-deps --no-binary=:all: pygame-ce==2.5.8 -d licensing/source/pygame-local-build
+            python -m pip wheel --no-deps --no-cache-dir licensing/source/pygame-local-build/pygame_ce-*.tar.gz -w licensing/local-wheels 2>&1 | tee licensing/pygame-build.log
+            python -m pip install licensing/local-wheels/pygame_ce-*.whl
+            dpkg-query -W > licensing/pygame-build-system-packages.txt
+            python -m pip freeze --all > licensing/pygame-build-python-packages.txt
+          fi
           python -m pip install -r requirements.txt "pyinstaller>=6.11,<7"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            python -m pip install --force-reinstall --no-deps licensing/local-wheels/pygame_ce-*.whl
+          fi
           python -c "import tkinter, pygame, numpy; print('GUI and audio imports OK')"
 
       - name: Collect dependency licensing inventory
