@@ -157,6 +157,22 @@ jobs:
           p.write_text(ast.unparse(tree) + '\n')
           PY
             fi
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              python - <<'PY'
+          import ast
+          from pathlib import Path
+          p = Path('Wampa64.spec')
+          tree = ast.parse(p.read_text())
+          for i, node in enumerate(tree.body):
+              if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == 'Analysis':
+                  assert any(isinstance(t, ast.Name) and t.id == 'analysis' for t in node.targets)
+                  tree.body[i+1:i+1] = ast.parse("analysis.binaries = [entry for entry in analysis.binaries if not (entry[0].replace(chr(92), '/').split('/')[-1].lower().startswith('api-ms-win-crt-') or entry[0].replace(chr(92), '/').split('/')[-1].lower() == 'ucrtbase.dll')]").body
+                  break
+          else:
+              raise RuntimeError('Analysis assignment not found')
+          p.write_text(ast.unparse(tree)+'\n')
+          PY
+            fi
             python -m PyInstaller --clean --noconfirm Wampa64.spec
           fi
 
