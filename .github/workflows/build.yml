@@ -598,6 +598,40 @@ jobs:
           (root/'wheel-binary-correspondence.json').write_text(json.dumps(dict(wheels=wheels,binaries=rows),indent=2),encoding='utf-8')
           PY
 
+      - name: Audit Microsoft runtime redistribution provenance
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path('licensing')
+          records = json.loads((root/'native-binaries.json').read_text())
+          pf = Path(os.environ['ProgramFiles(x86)'])
+          sdk = pf/'Windows Kits'/'10'/'Redist'
+          vs = pf/'Microsoft Visual Studio'
+          candidates = {}
+          for base in (sdk, vs):
+              if not base.exists():
+                  continue
+              for p in base.rglob('*.dll'):
+                  parts = [x.lower() for x in p.parts]
+                  if 'x64' not in parts or not any(x in ('redist','redist.txt','msvc') for x in parts):
+                      continue
+                  if base == vs and 'redist' not in parts:
+                      continue
+                  candidates.setdefault(p.name.lower(),[]).append(p)
+          rows = []
+          for r in records:
+              name = Path(r['name']).name.lower()
+              if not name.startswith(('api-ms-win-','ucrtbase','vcruntime','msvcp','concrt','vcomp')):
+                  continue
+              matches = [str(p) for p in candidates.get(name,[]) if hashlib.sha256(p.read_bytes()).hexdigest() == r['sha256']]
+              rows.append(dict(binary=r,official_redist_hash_matches=matches,status='matching redistributable candidate' if matches else 'unresolved'))
+          (root/'microsoft-runtime-audit.json').write_text(json.dumps(rows,indent=2),encoding='utf-8')
+          PY
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
