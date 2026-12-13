@@ -170,6 +170,22 @@ jobs:
                   break
           else:
               raise RuntimeError('Analysis assignment not found')
+          import os, subprocess, json, hashlib
+          vswhere = Path(os.environ['ProgramFiles(x86)'])/'Microsoft Visual Studio'/'Installer'/'vswhere.exe'
+          install = Path(subprocess.check_output([str(vswhere),'-latest','-products','*','-requires','Microsoft.VisualStudio.Component.VC.Tools.x86.x64','-property','installationPath'],text=True).strip())
+          base = install/'VC'/'Redist'/'MSVC'
+          names = ('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll')
+          folders = [p for p in base.glob('*/x64/Microsoft.VC*.CRT') if all((p/n).is_file() for n in names)]
+          assert folders, 'Official x64 CRT redistributable directory not found'
+          folder = max(folders,key=lambda p:tuple(int(x) for x in p.parent.parent.name.split('.')))
+          replacements = {n:str(folder/n) for n in names}
+          for i,node in enumerate(tree.body):
+              if isinstance(node,ast.Assign) and any(isinstance(t,ast.Attribute) and t.attr=='binaries' for t in node.targets):
+                  tree.body[i+1:i+1] = ast.parse("runtime_paths = "+repr(replacements)+"\nanalysis.binaries = [(n, runtime_paths.get(n.replace(chr(92), '/').split('/')[-1].lower(), p), k) for n,p,k in analysis.binaries]").body
+                  break
+          else:
+              raise RuntimeError('Binary filter not found')
+          Path('licensing/microsoft-redist-origin.json').write_text(json.dumps({n:dict(path=p,sha256=hashlib.sha256(Path(p).read_bytes()).hexdigest()) for n,p in replacements.items()},indent=2))
           p.write_text(ast.unparse(tree)+'\n')
           PY
             fi
@@ -222,6 +238,16 @@ jobs:
               def normalized(name):
                   return name.replace(chr(92), '/').lower()
               actual = {normalized(name) for name in archive.toc}
+              origins = json.loads(Path('licensing/microsoft-redist-origin.json').read_text())
+              for name, origin in origins.items():
+                  members = [n for n in archive.toc if normalized(n).split('/')[-1] == name]
+                  assert len(members) == 1, 'Missing or duplicate CRT: '+name
+                  assert hashlib.sha256(archive.extract(members[0])).hexdigest() == origin['sha256'], 'CRT changed during packaging: '+name
+              for r in records:
+                  name = normalized(r['name']).split('/')[-1]
+                  if name in origins:
+                      r.update(source=origins[name]['path'],sha256=origins[name]['sha256'])
+
               excluded = [name for name in actual if name.split('/')[-1].startswith(('api-ms-win-crt-', 'api-ms-win-core-')) or name.split('/')[-1] == 'ucrtbase.dll']
               assert not excluded, 'Unexpected bundled Windows system DLLs: '+str(excluded)
               Path('licensing/windows-executable-members.json').write_text(json.dumps(sorted(actual),indent=2))
