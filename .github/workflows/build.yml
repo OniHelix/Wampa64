@@ -97,7 +97,7 @@ jobs:
             python -m pip wheel --no-deps --no-cache-dir licensing/source/pygame-local-build/pygame_ce-*.tar.gz -w licensing/local-wheels 2>&1 | tee licensing/pygame-build.log
             python -m pip install licensing/local-wheels/pygame_ce-*.whl
             python -c "import pygame; assert pygame.mixer.get_sdl_mixer_version() == (2,8,1), pygame.mixer.get_sdl_mixer_version()"
-            SDL_AUDIODRIVER=dummy python -c "import pygame, io, wave; pygame.mixer.init(); b=io.BytesIO(); w=wave.open(b,'wb'); w.setparams((1,2,22050,0,'NONE','not compressed')); w.writeframes(bytes(4410)); w.close(); b.seek(0); pygame.mixer.Sound(b).play(); b.seek(0); pygame.mixer.music.load(b,'wav'); pygame.mixer.music.play(); pygame.mixer.quit()"
+            SDL_AUDIODRIVER=dummy python -c "import pygame, io, wave; pygame.mixer.init(); b=io.BytesIO(); w=wave.open(b,'wb'); w.setparams((1,2,22050,0,'NONE','not compressed')); w.writeframes(bytes(4410)); w.close(); data=b.getvalue(); pygame.mixer.Sound(io.BytesIO(data)).play(); pygame.mixer.music.load(io.BytesIO(data),'wav'); pygame.mixer.music.play(); pygame.mixer.quit()"
             dpkg-query -W > licensing/pygame-build-system-packages.txt
             python -m pip freeze --all > licensing/pygame-build-python-packages.txt
           fi
