@@ -206,6 +206,48 @@ jobs:
           Path('licensing/native-binaries.json').write_text(json.dumps(records, indent=2))
           PY
 
+      - name: Collect native provider copyright notices
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import json, shutil, subprocess, sys, sysconfig
+          from pathlib import Path
+          root = Path('licensing/native-notices')
+          root.mkdir(parents=True, exist_ok=True)
+          records = json.loads(Path('licensing/native-binaries.json').read_text())
+          def copy(src, provider):
+              dest = root / provider / src.name
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(src, dest)
+              return str(dest)
+          def notices(folder, provider):
+              if not folder.is_dir():
+                  return []
+              return [copy(p, provider) for p in folder.iterdir() if p.is_file() and any(k in p.name.lower() for k in ('license','licence','copying','copyright','notice'))]
+          python_notices = notices(Path(sys.base_prefix), 'CPython')
+          python_notices += notices(Path(sysconfig.get_path('stdlib')), 'CPython')
+          for r in records:
+              p = Path(r['source'])
+              found = []
+              if sys.platform.startswith('linux'):
+                  for candidate in dict.fromkeys([str(p), str(p.resolve()), str(p).replace('/usr/lib/', '/lib/', 1), str(p).replace('/lib/', '/usr/lib/', 1)]):
+                      result = subprocess.run(['dpkg-query','-S',candidate], capture_output=True, text=True)
+                      if result.returncode == 0:
+                          for line in result.stdout.splitlines():
+                              package = line.split(': ',1)[0]
+                              doc = Path('/usr/share/doc') / package.split(':')[0] / 'copyright'
+                              if doc.is_file():
+                                  found.append(copy(doc, package.replace(':','-')))
+                          if found:
+                              break
+              for parent in [p.parent, p.parent.parent]:
+                  found += notices(parent, parent.name.replace(':','-'))
+              r['provider_notice_candidates'] = sorted(set(found))
+          Path('licensing/native-notice-index.json').write_text(json.dumps(records, indent=2))
+          Path('licensing/native-notice-review.json').write_text(json.dumps([r for r in records if not r['provider_notice_candidates']], indent=2))
+          PY
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
