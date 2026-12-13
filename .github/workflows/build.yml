@@ -166,7 +166,7 @@ jobs:
           for i, node in enumerate(tree.body):
               if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == 'Analysis':
                   assert any(isinstance(t, ast.Name) and t.id == 'analysis' for t in node.targets)
-                  tree.body[i+1:i+1] = ast.parse("analysis.binaries = [entry for entry in analysis.binaries if not (entry[0].replace(chr(92), '/').split('/')[-1].lower().startswith('api-ms-win-crt-') or entry[0].replace(chr(92), '/').split('/')[-1].lower() == 'ucrtbase.dll')]").body
+                  tree.body[i+1:i+1] = ast.parse("analysis.binaries = [entry for entry in analysis.binaries if not (entry[0].replace(chr(92), '/').split('/')[-1].lower().startswith(('api-ms-win-crt-', 'api-ms-win-core-')) or entry[0].replace(chr(92), '/').split('/')[-1].lower() == 'ucrtbase.dll')]").body
                   break
           else:
               raise RuntimeError('Analysis assignment not found')
@@ -216,6 +216,16 @@ jobs:
                       for v in x:
                           walk(v)
           walk(ast.literal_eval(Path('licensing/Analysis-00.toc').read_text(encoding='utf-8')))
+          if sys.platform == 'win32':
+              from PyInstaller.archive.readers import CArchiveReader
+              archive = CArchiveReader('dist/Wampa64.exe')
+              def normalized(name):
+                  return name.replace(chr(92), '/').lower()
+              actual = {normalized(name) for name in archive.toc}
+              excluded = [name for name in actual if name.split('/')[-1].startswith(('api-ms-win-crt-', 'api-ms-win-core-')) or name.split('/')[-1] == 'ucrtbase.dll']
+              assert not excluded, 'Unexpected bundled Windows system DLLs: '+str(excluded)
+              Path('licensing/windows-executable-members.json').write_text(json.dumps(sorted(actual),indent=2))
+              records = [r for r in records if normalized(r['name']) in actual]
           assert records, 'No native dependencies found'
           if sys.platform.startswith('linux'):
               assert not any('readline' in Path(r['name']).name.lower() for r in records), 'Readline still bundled'
