@@ -792,6 +792,50 @@ jobs:
           (root/'microsoft-runtime-audit.json').write_text(json.dumps(rows,indent=2),encoding='utf-8')
           PY
 
+      - name: Archive legacy Windows FreeType source and PortMidi notices
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: app
+        run: |
+          set -euo pipefail
+          dest="$PWD/licensing/source/windows-legacy"
+          mkdir -p "$dest"
+          git clone --depth 1 --branch VER-2-11-1 https://github.com/freetype/freetype.git "$RUNNER_TEMP/freetype-legacy"
+          git -C "$RUNNER_TEMP/freetype-legacy" rev-parse HEAD > "$dest/freetype-revision.txt"
+          git -C "$RUNNER_TEMP/freetype-legacy" submodule update --init --recursive
+          git -C "$RUNNER_TEMP/freetype-legacy" submodule status --recursive > "$dest/freetype-submodules.txt"
+          tar --exclude=.git -czf "$dest/freetype-2.11.1.tar.gz" -C "$RUNNER_TEMP/freetype-legacy" .
+          cp licensing/windows-prebuilt-provenance/legacy-evidence/prebuilt-x64/include/portmidi.h "$dest/portmidi-original-header.h"
+          printf '%s\n' 'FreeType 2.11.1 identified by original header and DLL debug path; local modifications not established.' 'PortMidi original permissive license retained in header; exact revision unknown.' > "$dest/README.txt"
+          cd "$dest"
+          sha256sum freetype-2.11.1.tar.gz portmidi-original-header.h > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Record macOS native dependency recipe correspondence
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import json, hashlib, re
+          from pathlib import Path
+          root = Path('licensing')
+          upstream = Path('pygame-upstream-review')
+          recipe = upstream/'buildconfig/macdependencies/build_mac_deps.sh'
+          base = upstream/'buildconfig/manylinux-build/docker_base'
+          rows = []
+          for line in recipe.read_text().splitlines():
+              match = re.match(r'^bash\s+(\S+\.sh)',line)
+              if not match:
+                  continue
+              script = base/match.group(1)
+              if not script.is_file():
+                  continue
+              manifests = [dict(path=str(p.relative_to(upstream)),contents=p.read_text()) for p in sorted(script.parent.glob('*.sha512'))]
+              rows.append(dict(script=str(script.relative_to(upstream)),sha256=hashlib.sha256(script.read_bytes()).hexdigest(),manifests=manifests))
+          (root/'macos-native-recipe-correspondence.json').write_text(json.dumps(dict(recipe_sha256=hashlib.sha256(recipe.read_bytes()).hexdigest(),recipes=rows,status='recipe evidence; binary build provenance not independently established'),indent=2))
+          PY
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
