@@ -83,6 +83,9 @@ jobs:
         working-directory: app
         run: |
           mkdir -p licensing
+          cp ../LICENSE licensing/Wampa64-MIT.txt
+          cp ../licensing/THIRD_PARTY.md licensing/
+          python -m pip download --no-deps --no-binary=:all: --no-build-isolation -d licensing/source "pygame-ce==$(python -c 'import importlib.metadata as m; print(m.version("pygame-ce"))')"
           python -m pip freeze --all > licensing/installed-versions.txt
           python - <<'PY'
           import importlib.metadata as md
@@ -99,6 +102,15 @@ jobs:
                           dest.mkdir(parents=True, exist_ok=True)
                           shutil.copyfile(src, dest / (str(i) + '-' + f.name))
           (root / 'python-version.txt').write_text(sys.version)
+          import tarfile
+          for archive in (root / 'source').glob('*.tar.gz'):
+              with tarfile.open(archive) as t:
+                  for member in t.getmembers():
+                      if member.isfile() and any(x in Path(member.name).name.lower() for x in ('license','licence','copying','copyright','notice')):
+                          dest = root / 'pygame-source-notices' / member.name
+                          if '..' not in Path(member.name).parts and not Path(member.name).is_absolute():
+                              dest.parent.mkdir(parents=True, exist_ok=True)
+                              dest.write_bytes(t.extractfile(member).read())
           PY
 
       - name: Upload licensing inventory for review
@@ -172,9 +184,17 @@ jobs:
           path: release
           pattern: Wampa64-*
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          path: license-inventories
+          pattern: licensing-*
+      - name: Assemble licensing download
+        run: |
+          python -m zipfile -c release/Wampa64-Licenses.zip license-inventories
+          python -m zipfile -t release/Wampa64-Licenses.zip
       - name: Prepare draft prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "d6-build-${{ github.run_id }}" release/* --target "${{ github.sha }}" --title "Wampa64 D6 standalone test build" --notes "Main executable integration; Windows end-to-end validation pending." --draft --prerelease
+          gh release create "d6-build-${{ github.run_id }}" release/* --target "${{ github.sha }}" --title "Wampa64 D6 standalone test build" --notes "Windows D6 validated; licensing archive included for review. Native corresponding-source audit pending." --draft --prerelease
