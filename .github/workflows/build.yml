@@ -85,7 +85,23 @@ jobs:
           mkdir -p licensing
           cp ../LICENSE licensing/Wampa64-MIT.txt
           cp ../licensing/THIRD_PARTY.md licensing/
-          python -m pip download --no-deps --no-binary=:all: --no-build-isolation -d licensing/source "pygame-ce==$(python -c 'import importlib.metadata as m; print(m.version("pygame-ce"))')"
+          python - <<'PY'
+          import hashlib, json, urllib.request
+          import importlib.metadata as md
+          from pathlib import Path
+          version = md.version('pygame-ce')
+          with urllib.request.urlopen(f'https://pypi.org/pypi/pygame-ce/{version}/json', timeout=60) as response:
+              metadata = json.load(response)
+          source = next(x for x in metadata['urls'] if x['packagetype'] == 'sdist')
+          with urllib.request.urlopen(source['url'], timeout=120) as response:
+              data = response.read()
+          if hashlib.sha256(data).hexdigest() != source['digests']['sha256']:
+              raise RuntimeError('Pygame source checksum mismatch')
+          dest = Path('licensing/source')
+          dest.mkdir(parents=True, exist_ok=True)
+          (dest / Path(source['filename']).name).write_bytes(data)
+          (dest / 'provenance.json').write_text(json.dumps(source, indent=2))
+          PY
           python -m pip freeze --all > licensing/installed-versions.txt
           python - <<'PY'
           import importlib.metadata as md
