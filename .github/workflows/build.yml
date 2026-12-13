@@ -78,6 +78,19 @@ jobs:
           if [ "$RUNNER_OS" = "Linux" ]; then
             sudo apt-get install -y libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libsdl2-ttf-dev libfreetype6-dev libportmidi-dev
             mkdir -p licensing/source/pygame-local-build licensing/local-wheels
+            curl --fail --location --retry 3 https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.8.1/SDL2_mixer-2.8.1.tar.gz -o licensing/source/pygame-local-build/SDL2_mixer-2.8.1.tar.gz
+            tar -xf licensing/source/pygame-local-build/SDL2_mixer-2.8.1.tar.gz -C "$RUNNER_TEMP"
+            cmake -S "$RUNNER_TEMP/SDL2_mixer-2.8.1" -B "$RUNNER_TEMP/mixer-build" -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/mixer-install" -DSDL2MIXER_MIDI=OFF -DSDL2MIXER_VENDORED=OFF -DSDL2MIXER_SAMPLES=OFF -DBUILD_SHARED_LIBS=ON 2>&1 | tee licensing/sdl-mixer-configure.log
+            cmake --build "$RUNNER_TEMP/mixer-build" --parallel 2 2>&1 | tee licensing/sdl-mixer-build.log
+            cmake --install "$RUNNER_TEMP/mixer-build"
+            cp "$RUNNER_TEMP/mixer-build/CMakeCache.txt" licensing/sdl-mixer-CMakeCache.txt
+            export PKG_CONFIG_PATH="$RUNNER_TEMP/mixer-install/lib/pkgconfig:$RUNNER_TEMP/mixer-install/lib64/pkgconfig:$PKG_CONFIG_PATH"
+            export LIBRARY_PATH="$RUNNER_TEMP/mixer-install/lib:$RUNNER_TEMP/mixer-install/lib64"
+            export LD_LIBRARY_PATH="$LIBRARY_PATH:$LD_LIBRARY_PATH"
+            echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+            pkg-config --modversion SDL2_mixer
+            test "$(pkg-config --modversion SDL2_mixer)" = "2.8.1"
+            sha256sum licensing/source/pygame-local-build/SDL2_mixer-2.8.1.tar.gz > licensing/sdl-mixer-source.sha256
             python -m pip download --no-deps --no-binary=:all: pygame-ce==2.5.8 -d licensing/source/pygame-local-build
             python -m pip wheel --no-deps --no-cache-dir licensing/source/pygame-local-build/pygame_ce-*.tar.gz -w licensing/local-wheels 2>&1 | tee licensing/pygame-build.log
             python -m pip install licensing/local-wheels/pygame_ce-*.whl
