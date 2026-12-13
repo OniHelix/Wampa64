@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - 'Wampa64_GitHub_Source.zip'
+      - '.github/workflows/build.yml'
 
 permissions:
   contents: read
@@ -81,7 +82,12 @@ jobs:
         shell: bash
         working-directory: app
         run: |
-          python -m PyInstaller --clean --noconfirm Wampa64.spec
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            python -m PyInstaller --clean --noconfirm Wampa64.spec
+          else
+            python -c "from pathlib import Path; p=Path('Wampa64.spec'); s=p.read_text(); s=s.replace('pyz, analysis.scripts, [],','pyz, analysis.scripts, analysis.binaries, analysis.datas, [] ,').replace('exclude_binaries=True,','exclude_binaries=False,'); s=s.split('coll = COLLECT')[0]; p.write_text(s)"
+            python -m PyInstaller --clean --noconfirm Wampa64.spec
+          fi
 
       - name: Ad-hoc sign macOS application
         if: runner.os == 'macOS'
@@ -97,12 +103,12 @@ jobs:
           if [ "${{ runner.os }}" = "macOS" ]; then
             test -s app/dist/Wampa64.app/Contents/MacOS/Wampa64
           elif [ "${{ runner.os }}" = "Windows" ]; then
-            test -s app/dist/Wampa64/Wampa64.exe
+            test -s app/dist/Wampa64.exe
           else
-            test -x app/dist/Wampa64/Wampa64
+            test -x app/dist/Wampa64
           fi
 
-      - name: Create platform archive
+      - name: Prepare direct download
         shell: bash
         working-directory: app
         env:
@@ -111,10 +117,12 @@ jobs:
           mkdir -p release
           if [ "${{ runner.os }}" = "macOS" ]; then
             (cd dist && ditto -c -k --sequesterRsrc --keepParent Wampa64.app "../release/${ARCHIVE}.zip")
+          elif [ "${{ runner.os }}" = "Windows" ]; then
+            cp dist/Wampa64.exe release/Wampa64.exe
           else
-            python -c "import shutil,os; shutil.make_archive('release/'+os.environ['ARCHIVE'],'zip','dist')"
+            cp dist/Wampa64 release/Wampa64-Linux-x64
           fi
-          python -c "import os,hashlib,pathlib; p=pathlib.Path('release')/(os.environ['ARCHIVE']+'.zip'); h=hashlib.sha256(p.read_bytes()).hexdigest(); (p.with_suffix('.zip.sha256')).write_text(h+'  '+p.name+'\n'); print(p.name, p.stat().st_size, h)"
+          python -c "import hashlib,pathlib; p=next(pathlib.Path('release').iterdir()); p.with_name(p.name+'.sha256').write_text(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.name+'\n')"
 
       - name: Upload standalone build
         uses: actions/upload-artifact@v4
@@ -122,4 +130,20 @@ jobs:
           name: ${{ matrix.archive }}
           path: app/release/*
           if-no-files-found: error
-          retention-days: 30
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Prepare draft prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "d5-build-${{ github.run_id }}" release/* --target "${{ github.sha }}" --title "Wampa64 D5 standalone test build" --notes "Standalone packaging test; runtime validation pending." --draft --prerelease
