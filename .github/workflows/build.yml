@@ -727,6 +727,22 @@ jobs:
                   packages.append(dict(url=url,sha1=expected,sha256=hashlib.sha256(data).hexdigest()))
                   with zipfile.ZipFile(p) as z:
                       for member in z.namelist():
+                          if 'prebuilt-x64-pygame-2.1.4-20220319_2' in name:
+                              base = Path(member).name.lower()
+                              if base in ('freetype.h','ftoption.h','ftconfig.h','portmidi.h','porttime.h','freetype.dll','portmidi.dll') and not member.endswith('/'):
+                                  payload = z.read(member)
+                                  target = dest/'legacy-evidence'/Path(member)
+                                  target.parent.mkdir(parents=True,exist_ok=True)
+                                  target.write_bytes(payload)
+                                  if base.endswith('.h'):
+                                      for line in payload.decode('utf-8',errors='replace').splitlines():
+                                          if any(t in line.lower() for t in ('freetype_major','freetype_minor','freetype_patch','version','revision','copyright')):
+                                              print(member,line)
+                                  else:
+                                      import re
+                                      for match in re.findall(rb'[ -~]{8,}',payload):
+                                          if any(t in match.lower() for t in (b'freetype',b'portmidi',b'.pdb',b'version',b'revision')):
+                                              print(member,match.decode('ascii'))
                           if member.lower().endswith('.dll'):
                               digest = hashlib.sha256(z.read(member)).hexdigest()
                               index.setdefault(digest,[]).append(dict(package=name,member=member))
