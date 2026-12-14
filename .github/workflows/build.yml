@@ -1095,6 +1095,16 @@ jobs:
           index = {}
           for r in records:
               index.setdefault(norm(r['name']),[]).append(r)
+          def native_format(data):
+              if data[:4] == b'\x7fELF':
+                  return 'ELF'
+              if data[:2] == b'MZ' and len(data)>=64:
+                  offset = int.from_bytes(data[60:64],'little')
+                  if data[offset:offset+4] == bytes.fromhex('50450000'):
+                      return 'PE'
+              if data[:4].hex() in ('cffaedfe','feedfacf','cafebabe','cafebabf','bebafeca','bfbafeca'):
+                  return 'Mach-O'
+              return None
           actual = []
           if sys.platform == 'darwin':
               base = Path('dist/Wampa64.app')
@@ -1109,7 +1119,9 @@ jobs:
               archive = CArchiveReader(exe)
               for name, entry in archive.toc.items():
                   if entry[-1] == 'b':
-                      actual.append((name,hashlib.sha256(archive.extract(name)).hexdigest()))
+                      data = archive.extract(name)
+                      if native_format(data):
+                          actual.append((name,hashlib.sha256(data).hexdigest()))
           assert actual, 'Empty final binary inventory'
           result = []
           for name,digest in actual:
@@ -1117,9 +1129,17 @@ jobs:
               if not candidates:
                   candidates = [r for r in records if norm(r['name']).split('/')[-1]==norm(name).split('/')[-1]]
               exact = [r for r in candidates if r['sha256']==digest]
-              result.append(dict(name=name,packaged_sha256=digest,exact_input_matches=exact,other_input_candidates=[r for r in candidates if r not in exact],status='exact-input-match' if exact else 'review-required'))
+              # Name correspondence is not a cryptographic match. Preserve both
+              # categories so signing, stripping and relocation are not mistaken
+              # for proof of source correspondence.
+              unique = {r['sha256'] for r in candidates}
+              status = 'exact-input-match' if exact else ('unique-input-candidate-transformed-or-unverified' if len(unique)==1 else ('ambiguous-input-candidates' if candidates else 'no-input-candidate'))
+              result.append(dict(name=name,packaged_sha256=digest,exact_input_matches=exact,other_input_candidates=[r for r in candidates if r not in exact],status=status))
           (root/'final-native-source-reconciliation.json').write_text(json.dumps(result,indent=2))
-          print('Final native inventory:',len(result),'exact input matches:',sum(bool(r['exact_input_matches']) for r in result))
+          from collections import Counter
+          counts = dict(Counter(r['status'] for r in result))
+          (root/'final-native-reconciliation-summary.json').write_text(json.dumps(counts,indent=2))
+          print('Final native inventory:',len(result),'classification:',json.dumps(counts,sort_keys=True))
           PY
 
       - name: Upload licensing inventory for review
