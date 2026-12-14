@@ -34,3 +34,20 @@ Use Wampa64-Licenses.zip from the same build as your executable. Its platform di
 ## Release compliance status
 
 This document is preliminary, not a complete distribution notice or source offer. Exact native library source versions, complete license texts, durable corresponding source availability, and the modified-library rebuild procedure must be verified before public binary distribution. Game-derived assets require separate review.
+
+
+## Verified build evidence
+
+Workflow 49217616692 (commit 35298b7) passed on Windows x64, Linux x64, macOS Intel and macOS Apple Silicon. The matching licensing archives contain source collection reports, wheel binary correspondence, modified-library packaging tests, loaded SDL_mixer image path and SHA-256 verification, and a 15-second rebuilt GUI process startup test. These tests do not establish full GUI functionality, ROM round-trip correctness, or reproducibility of every native library.
+
+## Outstanding provenance and distribution review
+
+- Windows legacy FreeType: version 2.11.1 is established by headers and embedded build path; upstream tagged source is archived, but historical local patches and exact build configuration are not established.
+- Windows legacy PortMidi: original prebuilt package and header evidence identify the distributed binary; exact historical source revision remains unknown. Verify the applicable permissive notice rather than assuming a source-delivery obligation.
+- macOS Pygame: publisher revision and 26 recipe source checksums per architecture are verified; this is not a reproducible binary build or exhaustive dependency-to-source mapping.
+- Linux: locally built Pygame and SDL_mixer evidence is retained; verify the remaining system dependency source mappings against the final packaged inventory.
+- Python, NumPy and their native dependencies: retain the exact runtime and wheel provenance reports and review remaining unmatched native entries and applicable source obligations.
+- Microsoft runtime: official Visual Studio redistributable binary origin and packaged hashes are verified; distributor eligibility and applicable redistribution terms still require review.
+- Game-derived assets: separate rights review is required.
+
+The release must remain a draft pending resolution of applicable distribution requirements. A successful CI run is not legal clearance.
