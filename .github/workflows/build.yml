@@ -1285,7 +1285,32 @@ jobs:
         run: |
           set -euo pipefail
           export LD_LIBRARY_PATH="$RUNNER_TEMP/modified-mixer-install/lib:$LD_LIBRARY_PATH"
-          python -m PyInstaller --clean --noconfirm --distpath dist-source-replacement --workpath build-source-replacement Wampa64.spec
+          cp Wampa64.spec Wampa64-source-test.spec
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          hook = Path('source-replacement-hook.py')
+          hook.write_text("import pygame\npygame.mixer.get_sdl_mixer_version()\n")
+          p = Path('Wampa64-source-test.spec')
+          s = p.read_text()
+          tree = ast.parse(s)
+          call = next(n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='Analysis')
+          kw = next((k for k in call.keywords if k.arg=='runtime_hooks'),None)
+          if kw is not None:
+              v = kw.value
+              lines = s.splitlines(keepends=True)
+              start = sum(map(len,lines[:v.lineno-1]))+v.col_offset
+              end = sum(map(len,lines[:v.end_lineno-1]))+v.end_col_offset
+              s = s[:start]+"list("+s[start:end]+" or []) + ['source-replacement-hook.py']"+s[end:]
+          else:
+              lines = s.splitlines(keepends=True)
+              end = sum(map(len,lines[:call.end_lineno-1]))+call.end_col_offset-1
+              prefix = s[:end].rstrip()
+              s = prefix+("" if prefix.endswith(',') else ",")+" runtime_hooks=['source-replacement-hook.py']"+s[end:]
+          ast.parse(s)
+          p.write_text(s)
+          PY
+          python -m PyInstaller --clean --noconfirm --distpath dist-source-replacement --workpath build-source-replacement Wampa64-source-test.spec
           python - <<'PY'
           import hashlib, os, subprocess, time, json
           from pathlib import Path
