@@ -1077,6 +1077,51 @@ jobs:
                           process.wait()
           PY
 
+      - name: Reconcile final native binary inventory with source evidence
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          from PyInstaller.archive.readers import CArchiveReader
+          root = Path('licensing')
+          def load(name, default):
+              p = root/name
+              return json.loads(p.read_text()) if p.exists() else default
+          def norm(s):
+              return s.replace(chr(92),'/').lower()
+          records = load('native-source-mapping.json',[])
+          index = {}
+          for r in records:
+              index.setdefault(norm(r['name']),[]).append(r)
+          actual = []
+          if sys.platform == 'darwin':
+              base = Path('dist/Wampa64.app')
+              for p in base.rglob('*'):
+                  if p.is_file() and not p.is_symlink():
+                      with p.open('rb') as f:
+                          magic = f.read(4).hex()
+                      if magic in ('cffaedfe','feedfacf','cafebabe','cafebabf','bebafeca'):
+                          actual.append((p.relative_to(base).as_posix(),hashlib.sha256(p.read_bytes()).hexdigest()))
+          else:
+              exe = 'dist/Wampa64.exe' if sys.platform == 'win32' else 'dist/Wampa64'
+              archive = CArchiveReader(exe)
+              for name, entry in archive.toc.items():
+                  if entry[-1] == 'b':
+                      actual.append((name,hashlib.sha256(archive.extract(name)).hexdigest()))
+          assert actual, 'Empty final binary inventory'
+          result = []
+          for name,digest in actual:
+              candidates = index.get(norm(name),[])
+              if not candidates:
+                  candidates = [r for r in records if norm(r['name']).split('/')[-1]==norm(name).split('/')[-1]]
+              exact = [r for r in candidates if r['sha256']==digest]
+              result.append(dict(name=name,packaged_sha256=digest,exact_input_matches=exact,other_input_candidates=[r for r in candidates if r not in exact],status='exact-input-match' if exact else 'review-required'))
+          (root/'final-native-source-reconciliation.json').write_text(json.dumps(result,indent=2))
+          print('Final native inventory:',len(result),'exact input matches:',sum(bool(r['exact_input_matches']) for r in result))
+          PY
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
