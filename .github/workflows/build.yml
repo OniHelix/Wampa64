@@ -113,7 +113,7 @@ jobs:
         run: |
           mkdir -p licensing
           cp ../LICENSE licensing/Wampa64-MIT.txt
-          cp ../licensing/THIRD_PARTY.md licensing/
+          cp "../Licensing Bullshit Nobody Cares About/THIRD_PARTY.md" licensing/
           python - <<'PY'
           import hashlib, json, urllib.request
           import importlib.metadata as md
@@ -1399,7 +1399,7 @@ jobs:
           path: release-source
       - name: Include distribution notices and audit status
         run: |
-          cp release-source/licensing/THIRD_PARTY.md license-inventories/THIRD_PARTY.md
+          cp "release-source/Licensing Bullshit Nobody Cares About/THIRD_PARTY.md" license-inventories/THIRD_PARTY.md
           cp release-source/LICENSE license-inventories/Wampa64-LICENSE.txt
           python - <<'PY'
           import json
