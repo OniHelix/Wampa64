@@ -1105,6 +1105,10 @@ jobs:
               if data[:4].hex() in ('cffaedfe','feedfacf','cafebabe','cafebabf','bebafeca','bfbafeca'):
                   return 'Mach-O'
               return None
+          # Include the explicitly inserted CRT, which is absent from Analysis.
+          if sys.platform == 'win32':
+              for name, origin in load('microsoft-redist-origin.json',{}).items():
+                  index.setdefault(norm(name),[]).append(dict(name=name,source=origin['path'],sha256=origin['sha256'],provider='Microsoft Visual Studio Redistributable'))
           actual = []
           if sys.platform == 'darwin':
               base = Path('dist/Wampa64.app')
@@ -1125,7 +1129,13 @@ jobs:
           assert actual, 'Empty final binary inventory'
           result = []
           for name,digest in actual:
-              candidates = index.get(norm(name),[])
+              key = norm(name)
+              if sys.platform == 'darwin':
+                  key = key.removeprefix('contents/frameworks/').replace('__dot__','.')
+              candidates = index.get(key,[])
+              if sys.platform == 'darwin' and name == 'Contents/MacOS/Wampa64':
+                  result.append(dict(name=name,packaged_sha256=digest,exact_input_matches=[],other_input_candidates=[],status='application-launcher-pyinstaller'))
+                  continue
               if not candidates:
                   candidates = [r for r in records if norm(r['name']).split('/')[-1]==norm(name).split('/')[-1]]
               exact = [r for r in candidates if r['sha256']==digest]
@@ -1133,8 +1143,30 @@ jobs:
               # categories so signing, stripping and relocation are not mistaken
               # for proof of source correspondence.
               unique = {r['sha256'] for r in candidates}
+              # Verify the immutable executable text section of Mach-O inputs.
+              # Code signing and load-command relocation may change other bytes.
+              text_matches = []
+              if sys.platform == 'darwin' and not exact:
+                  import subprocess
+                  def text_section(p):
+                      q = subprocess.run(['otool','-s','__TEXT','__text',str(p)],capture_output=True,text=True)
+                      if q.returncode:
+                          return None
+                      lines = []
+                      for line in q.stdout.splitlines():
+                          parts = line.split()
+                          if len(parts)>1 and all(c in '0123456789abcdefABCDEF' for c in parts[0]):
+                              lines.append(''.join(parts[1:]))
+                      return ''.join(lines) or None
+                  final_text = text_section(Path('dist/Wampa64.app')/name)
+                  for r in candidates:
+                      if final_text and final_text == text_section(r['source']):
+                          text_matches.append(r)
+
               status = 'exact-input-match' if exact else ('unique-input-candidate-transformed-or-unverified' if len(unique)==1 else ('ambiguous-input-candidates' if candidates else 'no-input-candidate'))
-              result.append(dict(name=name,packaged_sha256=digest,exact_input_matches=exact,other_input_candidates=[r for r in candidates if r not in exact],status=status))
+              if text_matches:
+                  status = 'mach-o-executable-text-match'
+              result.append(dict(name=name,packaged_sha256=digest,exact_input_matches=exact,executable_text_matches=text_matches,other_input_candidates=[r for r in candidates if r not in exact],status=status))
           (root/'final-native-source-reconciliation.json').write_text(json.dumps(result,indent=2))
           from collections import Counter
           counts = dict(Counter(r['status'] for r in result))
