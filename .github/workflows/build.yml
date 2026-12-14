@@ -973,10 +973,28 @@ jobs:
                       raise RuntimeError('Replacement library absent from frozen probe')
                   for copy in copies:
                       if not copy.is_symlink():
-                          with copy.open('ab') as handle:
-                              handle.write(marker)
                           if sys.platform == 'darwin':
+                              # Mach-O signatures require a valid linkedit layout.
+                              # Change the image UUID in-place rather than append bytes.
+                              import struct, uuid
+                              data = bytearray(copy.read_bytes())
+                              assert data[:4] == b'\xcf\xfa\xed\xfe', 'Expected thin little-endian Mach-O'
+                              offset = 32
+                              changed = False
+                              for _ in range(struct.unpack_from('<I',data,16)[0]):
+                                  cmd,size = struct.unpack_from('<II',data,offset)
+                                  if cmd == 0x1b:
+                                      data[offset+8:offset+24] = uuid.uuid4().bytes
+                                      changed = True
+                                      break
+                                  offset += size
+                              assert changed, 'Mach-O UUID command missing'
+                              copy.write_bytes(data)
                               subprocess.check_call(['codesign','--force','--sign','-',str(copy)])
+                              subprocess.check_call(['codesign','--verify','--strict',str(copy)])
+                          else:
+                              with copy.open('ab') as handle:
+                                  handle.write(marker)
                   result=subprocess.run([str(exe)],capture_output=True,text=True,timeout=60,check=True)
                   assert 'NATIVE_AUDIO_OK' in result.stdout
                   (root/'native-replacement-test.json').write_text(json.dumps(dict(library=str(library),original_sha256=hashlib.sha256(original).hexdigest(),replacement_sha256=hashlib.sha256(original+marker).hexdigest(),packaged_copies=[str(p.relative_to(folder)) for p in copies],probe_output=result.stdout,scope='frozen audio probe; not proof of loaded binary identity or full GUI execution'),indent=2))
