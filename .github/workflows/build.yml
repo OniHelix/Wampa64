@@ -1251,6 +1251,24 @@ jobs:
         with:
           path: license-inventories
           pattern: licensing-*
+      - uses: actions/checkout@v4
+        with:
+          path: release-source
+      - name: Include distribution notices and audit status
+        run: |
+          cp release-source/licensing/THIRD_PARTY.md license-inventories/THIRD_PARTY.md
+          cp release-source/LICENSE license-inventories/Wampa64-LICENSE.txt
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          root = Path('license-inventories')
+          rows = []
+          for p in sorted(root.rglob('final-native-reconciliation-summary.json')):
+              counts = json.loads(p.read_text())
+              rows.append(dict(platform=str(p.relative_to(root).parts[0]),binary_comparison=counts))
+          assert len(rows)==4, 'Missing platform audit'
+          (root/'DISTRIBUTION-STATUS.json').write_text(json.dumps(dict(platforms=rows,public_distribution_cleared=False,outstanding=['Applicable corresponding-source completeness and relinking obligations','Actual third-party notice completeness','Microsoft redistribution authorization','Game-derived asset rights']),indent=2))
+          PY
       - name: Assemble licensing download
         run: |
           python -m zipfile -c release/Wampa64-Licenses.zip license-inventories
@@ -1260,4 +1278,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "d6-build-${{ github.run_id }}" release/* --target "${{ github.sha }}" --title "Wampa64 D6 standalone test build" --notes "Windows D6 validated; licensing archive included for review. Native corresponding-source audit pending." --draft --prerelease
+          gh release create "d6-build-${{ github.run_id }}" release/* --target "${{ github.sha }}" --title "Wampa64 D6 standalone test build" --notes "Windows D6 validated; licensing archive included for review. Native binary audit completed; corresponding-source and distribution rights review pending." --draft --prerelease
