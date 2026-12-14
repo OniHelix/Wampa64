@@ -1041,6 +1041,42 @@ jobs:
                   pass
           PY
 
+      - name: Check rebuilt Wampa64 GUI startup
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import os, sys, subprocess, json, time
+          from pathlib import Path
+          base = Path('dist-rebuild-test').resolve()
+          if sys.platform == 'darwin':
+              exe = base/'Wampa64.app/Contents/MacOS/Wampa64'
+          elif sys.platform == 'win32':
+              exe = base/'Wampa64.exe'
+          else:
+              exe = base/'Wampa64'
+          assert exe.is_file(), str(exe)
+          env = dict(os.environ, SDL_AUDIODRIVER='dummy')
+          cmd = [str(exe)]
+          if sys.platform.startswith('linux'):
+              cmd = ['xvfb-run','-a']+cmd
+          out = Path('licensing/rebuild')
+          with (out/'gui-startup.log').open('w') as log:
+              process = subprocess.Popen(cmd,env=env,stdout=log,stderr=subprocess.STDOUT)
+              try:
+                  time.sleep(15)
+                  assert process.poll() is None, 'Rebuilt GUI exited early: '+str(process.returncode)
+                  (out/'gui-startup-test.json').write_text(json.dumps(dict(executable=str(exe.relative_to(base)),survived_seconds=15,scope='process startup smoke test; no visual or ROM round-trip verification'),indent=2))
+              finally:
+                  if process.poll() is None:
+                      process.terminate()
+                      try:
+                          process.wait(timeout=10)
+                      except subprocess.TimeoutExpired:
+                          process.kill()
+                          process.wait()
+          PY
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
