@@ -1251,6 +1251,33 @@ jobs:
           print('Source archives reviewed:',len(rows),'notice entries:',sum(len(r['notices']) for r in rows),'archives without extracted notices:',sum(not r['notices'] for r in rows))
           PY
 
+      - name: Test recompilation of modified SDL mixer source
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/modified-mixer-source"
+          tar -xf licensing/source/pygame-local-build/SDL2_mixer-2.8.1.tar.gz -C "$RUNNER_TEMP/modified-mixer-source"
+          src="$RUNNER_TEMP/modified-mixer-source/SDL2_mixer-2.8.1"
+          python - "$src" <<'PY'
+          import sys
+          from pathlib import Path
+          p = Path(sys.argv[1])/'src/mixer.c'
+          s = p.read_text()
+          import re
+          pattern = r'(Mix_Linked_Version\s*\(\s*void\s*\)\s*\{)'
+          s,n = re.subn(pattern,lambda m:m.group(0)+'\n    SDL_Log("WAMPA64_MODIFIED_SOURCE_TEST");',s)
+          assert n == 1, 'Expected one Mix_Linked_Version implementation'
+          p.write_text(s)
+          PY
+          cmake -S "$src" -B "$RUNNER_TEMP/modified-mixer-build" -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/modified-mixer-install" -DCMAKE_INSTALL_LIBDIR=lib -DSDL2MIXER_MIDI=OFF -DSDL2MIXER_MOD=OFF -DSDL2MIXER_OPUS=OFF -DSDL2MIXER_WAVPACK=OFF -DSDL2MIXER_CMD=OFF -DSDL2MIXER_WAVE=ON -DSDL2MIXER_VORBIS=STB -DSDL2MIXER_FLAC=ON -DSDL2MIXER_FLAC_DRFLAC=ON -DSDL2MIXER_MP3=ON -DSDL2MIXER_MP3_MINIMP3=ON -DSDL2MIXER_VENDORED=OFF -DSDL2MIXER_SAMPLES=OFF -DBUILD_SHARED_LIBS=ON 2>&1 | tee licensing/rebuild/modified-source-configure.log
+          cmake --build "$RUNNER_TEMP/modified-mixer-build" --parallel 2 2>&1 | tee licensing/rebuild/modified-source-build.log
+          cmake --install "$RUNNER_TEMP/modified-mixer-build"
+          LD_LIBRARY_PATH="$RUNNER_TEMP/modified-mixer-install/lib:$LD_LIBRARY_PATH" SDL_AUDIODRIVER=dummy python -c "import pygame,io,wave; pygame.mixer.init(); assert pygame.mixer.get_sdl_mixer_version()==(2,8,1); b=io.BytesIO(); w=wave.open(b,'wb'); w.setparams((1,2,22050,0,'NONE','not compressed')); w.writeframes(bytes(4410)); w.close(); pygame.mixer.Sound(io.BytesIO(b.getvalue())).play(); pygame.mixer.quit()" 2>&1 | tee licensing/rebuild/modified-source-runtime.log
+          grep -q WAMPA64_MODIFIED_SOURCE_TEST licensing/rebuild/modified-source-runtime.log
+          cp "$src/src/mixer.c" licensing/rebuild/modified-mixer.c
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
