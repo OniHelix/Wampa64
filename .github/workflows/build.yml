@@ -1207,6 +1207,50 @@ jobs:
               print(r['component'], 'binaries:',len(r['binaries']),'source recipe verified:',r['source_recipe_verified'],'license members:',sum(len(s['license_members']) for s in r['sources']))
           PY
 
+      - name: Extract notices from all collected source archives
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import hashlib, json, tarfile, zipfile, re
+          from pathlib import Path
+          root = Path('licensing')
+          out = root/'complete-source-notices'
+          rows = []
+          def wanted(name):
+              return bool(re.match(r'(?i)^(copying|licen[cs]e|copyright|notice|authors|legal|patents|ftl)([._-].*|$)',Path(name).name))
+          for p in sorted((root/'source').rglob('*')):
+              if not p.is_file() or not p.name.lower().endswith(('.tar.gz','.tgz','.tar.xz','.tar.bz2','.zip','.tar','.tar.zst')):
+                  continue
+              row = dict(archive=p.relative_to(root).as_posix(),notices=[])
+              def save(name,data):
+                  if not wanted(name):
+                      return
+                  digest = hashlib.sha256(data).hexdigest()
+                  dest = out/digest[:16]/Path(name).name
+                  dest.parent.mkdir(parents=True,exist_ok=True)
+                  dest.write_bytes(data)
+                  row['notices'].append(dict(member=name,file=dest.relative_to(root).as_posix(),sha256=digest))
+              try:
+                  if zipfile.is_zipfile(p):
+                      with zipfile.ZipFile(p) as z:
+                          for n in z.namelist():
+                              if not n.endswith('/') and wanted(n):
+                                  save(n,z.read(n))
+                  elif tarfile.is_tarfile(p):
+                      with tarfile.open(p) as z:
+                          for m in z:
+                              if m.isfile() and wanted(m.name):
+                                  save(m.name,z.extractfile(m).read())
+                  else:
+                      row['review']='unsupported archive format'
+              except Exception as exc:
+                  row['review']=str(exc)
+              rows.append(row)
+          (root/'source-notice-index.json').write_text(json.dumps(rows,indent=2))
+          print('Source archives reviewed:',len(rows),'notice entries:',sum(len(r['notices']) for r in rows),'archives without extracted notices:',sum(not r['notices'] for r in rows))
+          PY
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
