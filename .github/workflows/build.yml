@@ -1443,8 +1443,8 @@ jobs:
 
       - name: Assemble licensing download
         run: |
-          python -m zipfile -c "release/Licensing Bullshit Nobody Cares About.zip" license-inventories
-          python -m zipfile -t "release/Licensing Bullshit Nobody Cares About.zip"
+          python -m zipfile -c "release/Wampa64-z-Licensing-Bullshit-Nobody-Cares-About.zip" license-inventories
+          python -m zipfile -t "release/Wampa64-z-Licensing-Bullshit-Nobody-Cares-About.zip"
       - name: Prepare draft prerelease
         env:
           GH_TOKEN: ${{ github.token }}
