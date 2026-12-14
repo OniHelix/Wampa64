@@ -40,14 +40,28 @@ This document is preliminary, not a complete distribution notice or source offer
 
 Workflow 49217616692 (commit 35298b7) passed on Windows x64, Linux x64, macOS Intel and macOS Apple Silicon. The matching licensing archives contain source collection reports, wheel binary correspondence, modified-library packaging tests, loaded SDL_mixer image path and SHA-256 verification, and a 15-second rebuilt GUI process startup test. These tests do not establish full GUI functionality, ROM round-trip correctness, or reproducibility of every native library.
 
+## Final binary-to-input verification
+
+Workflow 49227415529 (commit bf3f7f8) verified all 522 audited native dependency entries: Windows 99 and Linux 165 by exact SHA-256, macOS Intel and Apple Silicon 129 each by architecture-specific executable text section comparison. The two macOS application launchers are separately classified. Text section equivalence is not whole-file equivalence or proof of source correspondence.
+
 ## Outstanding provenance and distribution review
 
 - Windows legacy FreeType: version 2.11.1 is established by headers and embedded build path; upstream tagged source is archived, but historical local patches and exact build configuration are not established.
 - Windows legacy PortMidi: original prebuilt package and header evidence identify the distributed binary; exact historical source revision remains unknown. Verify the applicable permissive notice rather than assuming a source-delivery obligation.
 - macOS Pygame: publisher revision and 26 recipe source checksums per architecture are verified; this is not a reproducible binary build or exhaustive dependency-to-source mapping.
-- Linux: locally built Pygame and SDL_mixer evidence is retained; verify the remaining system dependency source mappings against the final packaged inventory.
-- Python, NumPy and their native dependencies: retain the exact runtime and wheel provenance reports and review remaining unmatched native entries and applicable source obligations.
+- Linux: locally built Pygame and SDL_mixer evidence is retained; binary-to-input matching is complete; review exact Ubuntu source package coverage and applicable notices.
+- Python, NumPy and their native dependencies: retain the exact runtime and wheel provenance reports and review applicable source obligations for bundled components; binary-to-input matching is complete.
 - Microsoft runtime: official Visual Studio redistributable binary origin and packaged hashes are verified; distributor eligibility and applicable redistribution terms still require review.
 - Game-derived assets: separate rights review is required.
 
 The release must remain a draft pending resolution of applicable distribution requirements. A successful CI run is not legal clearance.
+
+
+## Distribution obligations by license family
+
+- Permissive components (including BSD, MIT, zlib and applicable FreeType or PortMidi terms): preserve the actual copyright, license and disclaimer notices required by the selected upstream license. A missing historical source revision alone does not establish a violation of a notice-only license.
+- LGPL components: provide the applicable license texts, corresponding library source including modifications and relevant build scripts, and a compliant mechanism for replacing or relinking the library. The frozen replacement and rebuilt startup tests are supporting evidence, not a substitute for these obligations.
+- GPL components, if any: determine the exact license and exception, if applicable, and satisfy its corresponding-source and distribution conditions. PyInstaller's bootloader exception does not automatically extend to other GPL libraries.
+- Proprietary components: establish redistribution permission under the actual applicable terms. Source archives do not confer that permission.
+
+Use the exact notices included with the matching dependency distributions, not a generic license-family label. Keep the matching licensing archive available alongside each distributed binary release.
