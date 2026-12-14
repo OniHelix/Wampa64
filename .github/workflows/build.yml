@@ -1412,6 +1412,35 @@ jobs:
           assert len(rows)==4, 'Missing platform audit'
           (root/'DISTRIBUTION-STATUS.json').write_text(json.dumps(dict(platforms=rows,public_distribution_cleared=False,outstanding=['Applicable corresponding-source completeness and relinking obligations','Actual third-party notice completeness','Microsoft redistribution authorization','Game-derived asset rights']),indent=2))
           PY
+      - name: Include maintainer distribution checklist
+        run: |
+          cat > license-inventories/BEFORE-PUBLIC-DISTRIBUTION.txt <<'EOF'
+          Wampa64 is intended for free, noncommercial distribution.
+          This does not waive third-party license or copyright obligations.
+
+          Technical evidence supplied:
+          - Four platform inventories, source archives, original notices and rebuild inputs.
+          - Native binary correspondence and modified-library test reports.
+          - Linux source-recompiled SDL_mixer frozen application test.
+          - Windows and macOS binary replacement and startup tests.
+
+          Remaining release conditions:
+          1. Confirm exact corresponding source for any unresolved copyleft components,
+             including Windows prebuilt transitive dependencies and macOS coverage.
+             Obtain missing material from upstream or rebuild affected components from
+             retained source before distributing them. Do not assume a checksum proves this.
+          2. Review applicable notices and relinking terms against the actual distributions.
+             Keep the matching licensing download accessible with each binary release.
+          3. Confirm Microsoft runtime redistribution eligibility under the applicable
+             Visual Studio terms and REDIST list.
+             https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files
+          4. Obtain permission or establish another lawful basis for distribution of
+             game-derived assets, or omit those assets from the distributed package.
+          5. Keep the release draft until these conditions are resolved.
+
+          No claim of legal clearance is made by this package.
+          EOF
+
       - name: Assemble licensing download
         run: |
           python -m zipfile -c release/Wampa64-Licenses.zip license-inventories
