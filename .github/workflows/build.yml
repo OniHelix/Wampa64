@@ -1174,6 +1174,39 @@ jobs:
           print('Final native inventory:',len(result),'classification:',json.dumps(counts,sort_keys=True))
           PY
 
+      - name: Verify macOS LGPL audio source and recipe coverage
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import json, tarfile, zipfile
+          from pathlib import Path
+          root = Path('licensing')
+          report = json.loads((root/'macos-source-verification.json').read_text())
+          inventory = json.loads((root/'final-native-source-reconciliation.json').read_text())
+          rows = []
+          for component in ('fluidsynth','sndfile','mpg123'):
+              binaries = [r for r in inventory if Path(r['name']).name.lower().startswith('lib'+component+'.')]
+              coverage = [r for r in report['recipe_source_coverage'] if component in r['source'].lower()]
+              sources = []
+              for r in coverage:
+                  p = root/'source/pygame-native'/r['source']
+                  notices = []
+                  if p.is_file():
+                      if tarfile.is_tarfile(p):
+                          with tarfile.open(p) as z:
+                              notices = [n for n in z.getnames() if Path(n).name.lower().startswith(('copying','license','licence'))]
+                      elif zipfile.is_zipfile(p):
+                          with zipfile.ZipFile(p) as z:
+                              notices = [n for n in z.namelist() if Path(n).name.lower().startswith(('copying','license','licence'))]
+                  sources.append(dict(**r,license_members=notices))
+              rows.append(dict(component=component,binaries=binaries,sources=sources,publisher_revision_matches=report.get('revision_matches',False),source_recipe_verified=bool(sources) and all(r['verified'] for r in sources)))
+          (root/'macos-lgpl-audio-coverage.json').write_text(json.dumps(rows,indent=2))
+          for r in rows:
+              print(r['component'], 'binaries:',len(r['binaries']),'source recipe verified:',r['source_recipe_verified'],'license members:',sum(len(s['license_members']) for s in r['sources']))
+          PY
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
