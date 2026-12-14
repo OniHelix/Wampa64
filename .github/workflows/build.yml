@@ -1278,6 +1278,53 @@ jobs:
           grep -q WAMPA64_MODIFIED_SOURCE_TEST licensing/rebuild/modified-source-runtime.log
           cp "$src/src/mixer.c" licensing/rebuild/modified-mixer.c
 
+      - name: Test frozen Wampa64 with source-recompiled SDL mixer
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: app
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/modified-mixer-install/lib:$LD_LIBRARY_PATH"
+          python -m PyInstaller --clean --noconfirm --distpath dist-source-replacement --workpath build-source-replacement Wampa64.spec
+          python - <<'PY'
+          import hashlib, os, subprocess, time, json
+          from pathlib import Path
+          from PyInstaller.archive.readers import CArchiveReader
+          exe = Path('dist-source-replacement/Wampa64').resolve()
+          root = Path('licensing/rebuild')
+          libdir = Path(os.environ['RUNNER_TEMP'])/'modified-mixer-install/lib'
+          hashes = {hashlib.sha256(p.read_bytes()).hexdigest() for p in libdir.glob('libSDL2_mixer*.so*') if p.is_file()}
+          archive = CArchiveReader(str(exe))
+          matches = []
+          for name in archive.toc:
+              if 'sdl2_mixer' in name.lower():
+                  digest = hashlib.sha256(archive.extract(name)).hexdigest()
+                  if digest in hashes:
+                      matches.append(dict(member=name,sha256=digest))
+          assert matches, 'Source-recompiled SDL mixer not found in frozen executable'
+          env = dict(os.environ, SDL_AUDIODRIVER='dummy')
+          env.pop('LD_LIBRARY_PATH',None)
+          log = root/'frozen-modified-source-runtime.log'
+          with log.open('wb') as stream:
+              p = subprocess.Popen(['xvfb-run','-a',str(exe)],env=env,stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
+              try:
+                  time.sleep(15)
+                  assert p.poll() is None, 'Rebuilt application exited prematurely'
+                  assert 'WAMPA64_MODIFIED_SOURCE_TEST' in log.read_text(errors='replace'), 'Modified source diagnostic not observed'
+                  (root/'frozen-modified-source-test.json').write_text(json.dumps(dict(archive_matches=matches,gui_startup=True,modified_source_executed=True),indent=2))
+              finally:
+                  import signal
+                  try:
+                      os.killpg(p.pid,signal.SIGTERM)
+                  except ProcessLookupError:
+                      pass
+                  try:
+                      p.wait(timeout=10)
+                  except subprocess.TimeoutExpired:
+                      os.killpg(p.pid,signal.SIGKILL)
+                      p.wait()
+          PY
+
       - name: Upload licensing inventory for review
         uses: actions/upload-artifact@v4
         with:
