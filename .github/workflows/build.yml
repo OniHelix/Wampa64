@@ -55,6 +55,38 @@ jobs:
           test -s app/version_patches/versions.json
           test -s app/native/encoder.c
           test -s app/native/reference.c
+          python - <<'PY'
+          from pathlib import Path
+          import zipfile
+          def edit(name, pairs):
+              p=Path('app')/name
+              s=p.read_text(encoding='utf-8')
+              for old,new in pairs:
+                  assert old in s, (name,old)
+                  s=s.replace(old,new)
+              p.write_text(s,encoding='utf-8')
+          edit('Wampa64_GUI.py',[
+              ('Convert Endianness/Version','Convert Version/Endianness'),
+              ('self.after(80,self.pump)','self.after(30,self.pump)'),
+              ('def pump(self):\n        try:', 'def pump(self):\n        batch_started=time.monotonic()\n        try:'),
+              ("self.activity.set(f'{label} — {percent}%')","self.activity.set(f'{label} — {percent}%')\n                    self.update_idletasks()\n                    # Yield to Tk after a bounded batch; do not replay stale updates slowly.\n                    if time.monotonic()-batch_started>=0.012:break"),
+              ("self.progress(7500,8000,'Finishing — writing project')","self.progress(7900,8000,'Finishing — writing ROM')"),
+              ("self.progress(1,1,'Hashing verified output')","self.progress(99,100,'Hashing verified output')")])
+          edit('backend/audio_project.py',[
+              ('def pack(ws,progress=None,audio_progress=None):','def pack(ws,progress=None,audio_progress=None,validation_progress=None):'),
+              ("    for e,s in zip(m['items'],spans):","    if validation_progress:validation_progress(0,len(spans))\n    for e,s in zip(m['items'],spans):"),
+              ("raise ValueError('Scene roundtrip mismatch')","raise ValueError('Scene roundtrip mismatch')\n        if validation_progress:validation_progress(e['index']+1,len(spans))")])
+          edit('backend/resource_compression.py',[
+              ('lambda d,t:stage(1,d,t,f"Processing audio sample {d} of {t}"))','lambda d,t:stage(1,d,2*t,f"Processing audio sample {d} of {t}"),lambda d,t:stage(1,t+d,2*t,f"Validating scene {d} of {t}"))'),
+              ('    required=len(out);tier=select_size(required);out=finalize_crc(out+bytes(tier-required))','    stage(6,1,2,"Calculating ROM checksum")\n    required=len(out);tier=select_size(required);out=finalize_crc(out+bytes(tier-required))'),
+              ("    for k,(s,e) in bounds.items():assert (banks.decode_c(out[s:e])[0] if k=='C' else out[s:e])==raw[k]","    stage(7,0,4,\"Validating rebuilt resources\")\n    for i,(k,(s,e)) in enumerate(bounds.items(),1):\n        assert (banks.decode_c(out[s:e])[0] if k=='C' else out[s:e])==raw[k]\n        stage(7,i,4,f'Validating rebuilt resource bank {i} of 3')"),
+              ('stage(7,0,1,"Finishing")','stage(7,3,4,"Finishing")')])
+          with zipfile.ZipFile('Wampa64_D6_Source.zip') as original:
+              names=original.namelist()
+          with zipfile.ZipFile('Wampa64_v1.0.1_Source.zip','w',zipfile.ZIP_DEFLATED) as z:
+              for n in names:
+                  if not n.endswith('/'):z.write(Path('app')/n,n)
+          PY
           python -m compileall -q app
 
       - name: Build Linux audio codec
@@ -894,7 +926,7 @@ jobs:
           out = Path('licensing/rebuild')
           out.mkdir(parents=True,exist_ok=True)
           shutil.copy2('Wampa64.spec',out/'Wampa64.spec')
-          shutil.copy2('../Wampa64_D6_Source.zip',out/'Wampa64_D6_Source.zip')
+          shutil.copy2('../Wampa64_v1.0.1_Source.zip',out/'Wampa64_v1.0.1_Source.zip')
           shutil.copy2('../.github/workflows/build.yml',out/'build.yml')
           shutil.copy2('requirements.txt',out/'requirements.txt')
           shutil.copy2('licensing/installed-versions.txt',out/'installed-versions.txt')
@@ -910,7 +942,7 @@ jobs:
           """
           (out/'rebuild.py').write_text(script)
           (out/'README.txt').write_text("""Modified-library rebuilding
-          Extract Wampa64_D6_Source.zip into a separate directory. Use the matching
+          Extract Wampa64_v1.0.1_Source.zip into a separate directory. Use the matching
           operating system, architecture and Python version in installed-versions.txt.
           Follow build.yml for compiler, native dependencies, codec build and Python
           dependency setup. Use the archived platform-specific Wampa64.spec, reviewing
@@ -1445,9 +1477,9 @@ jobs:
         run: |
           python -m zipfile -c "release/Wampa64-zzz-Licensing-Bullshit-Nobody-Cares-About.zip" license-inventories
           python -m zipfile -t "release/Wampa64-zzz-Licensing-Bullshit-Nobody-Cares-About.zip"
-      - name: Prepare draft prerelease
+      - name: Publish v1.0.1
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "d6-build-${{ github.run_id }}" release/* --target "${{ github.sha }}" --title "Wampa64 D6 standalone test build" --notes "Windows D6 validated; licensing archive included for review. Native binary audit completed; corresponding-source and distribution rights review pending." --draft --prerelease
+          gh release create "v.1.0.1" release/* --target "${{ github.sha }}" --title "Wampa64 v.1.0.1" --notes "Improved progress reporting and renamed Convert Version/Endianness. Licensing archive included; documented distribution obligations remain outstanding." --latest
