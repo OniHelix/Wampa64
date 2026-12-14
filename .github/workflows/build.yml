@@ -1149,7 +1149,7 @@ jobs:
               if sys.platform == 'darwin' and not exact:
                   import subprocess
                   def text_section(p):
-                      q = subprocess.run(['otool','-s','__TEXT','__text',str(p)],capture_output=True,text=True)
+                      q = subprocess.run(['otool','-arch',__import__('platform').machine(),'-s','__TEXT','__text',str(p)],capture_output=True,text=True)
                       if q.returncode:
                           return None
                       lines = []
