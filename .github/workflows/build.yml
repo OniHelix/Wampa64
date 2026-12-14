@@ -962,6 +962,40 @@ jobs:
               t = Path(tmp)
               probe = t/'probe.py'
               probe.write_text("import os, pygame, io, wave\nos.environ['SDL_AUDIODRIVER']='dummy'\npygame.mixer.init()\nb=io.BytesIO()\nwith wave.open(b,'wb') as w:\n w.setparams((1,2,22050,0,'NONE','not compressed')); w.writeframes(bytes(4410))\npygame.mixer.Sound(io.BytesIO(b.getvalue())).play()\nprint('NATIVE_AUDIO_OK',pygame.mixer.get_sdl_mixer_version(),flush=True)\npygame.mixer.quit()\n")
+              probe.write_text(probe.read_text()+"""
+          import ctypes, sys, hashlib, json
+          from pathlib import Path
+          paths = []
+          if sys.platform == 'win32':
+              from ctypes import wintypes
+              k = ctypes.WinDLL('kernel32',use_last_error=True)
+              ps = ctypes.WinDLL('psapi',use_last_error=True)
+              k.GetCurrentProcess.restype = wintypes.HANDLE
+              process = k.GetCurrentProcess()
+              modules = (wintypes.HMODULE*2048)()
+              needed = wintypes.DWORD()
+              ps.EnumProcessModules.argtypes = [wintypes.HANDLE,ctypes.POINTER(wintypes.HMODULE),wintypes.DWORD,ctypes.POINTER(wintypes.DWORD)]
+              ps.GetModuleFileNameExW.argtypes = [wintypes.HANDLE,wintypes.HMODULE,wintypes.LPWSTR,wintypes.DWORD]
+              assert ps.EnumProcessModules(process,modules,ctypes.sizeof(modules),ctypes.byref(needed))
+              for module in modules[:needed.value//ctypes.sizeof(wintypes.HMODULE)]:
+                  buf = ctypes.create_unicode_buffer(32768)
+                  if ps.GetModuleFileNameExW(process,module,buf,len(buf)):
+                      paths.append(buf.value)
+          elif sys.platform == 'darwin':
+              dyld = ctypes.CDLL(None)
+              dyld._dyld_image_count.restype = ctypes.c_uint32
+              dyld._dyld_get_image_name.argtypes = [ctypes.c_uint32]
+              dyld._dyld_get_image_name.restype = ctypes.c_char_p
+              paths = [os.fsdecode(dyld._dyld_get_image_name(i)) for i in range(dyld._dyld_image_count()) if dyld._dyld_get_image_name(i)]
+          else:
+              paths = [line.split(None,5)[-1].strip() for line in Path('/proc/self/maps').read_text().splitlines() if len(line.split(None,5))==6]
+          loaded = {}
+          for name in paths:
+              p = Path(name)
+              if 'sdl' in p.name.lower() and 'mixer' in p.name.lower() and p.is_file():
+                  loaded[str(p.resolve())] = hashlib.sha256(p.read_bytes()).hexdigest()
+          print('LOADED_MIXER_JSON='+json.dumps(loaded),flush=True)
+          """)
               try:
                   replacement = t/library.name
                   replacement.write_bytes(original+marker)
@@ -971,6 +1005,7 @@ jobs:
                   copies=[p for p in folder.rglob(library.name) if p.is_file()]
                   if not copies:
                       raise RuntimeError('Replacement library absent from frozen probe')
+                  before = {str(p.resolve()):hashlib.sha256(p.read_bytes()).hexdigest() for p in copies}
                   for copy in copies:
                       if not copy.is_symlink():
                           if sys.platform == 'darwin':
@@ -997,7 +1032,11 @@ jobs:
                                   handle.write(marker)
                   result=subprocess.run([str(exe)],capture_output=True,text=True,timeout=60,check=True)
                   assert 'NATIVE_AUDIO_OK' in result.stdout
-                  (root/'native-replacement-test.json').write_text(json.dumps(dict(library=str(library),original_sha256=hashlib.sha256(original).hexdigest(),replacement_sha256=hashlib.sha256(original+marker).hexdigest(),packaged_copies=[str(p.relative_to(folder)) for p in copies],probe_output=result.stdout,scope='frozen audio probe; not proof of loaded binary identity or full GUI execution'),indent=2))
+                  after = {str(p.resolve()):hashlib.sha256(p.read_bytes()).hexdigest() for p in copies}
+                  loaded = json.loads(next(line.split('=',1)[1] for line in result.stdout.splitlines() if line.startswith('LOADED_MIXER_JSON=')))
+                  assert loaded, 'No loaded SDL_mixer image identified'
+                  assert all(p in after and h==after[p] and h!=before[p] for p,h in loaded.items()), (loaded,before,after)
+                  (root/'native-replacement-test.json').write_text(json.dumps(dict(library=str(library),original_sha256=hashlib.sha256(original).hexdigest(),replacement_sha256=after,loaded_library_sha256=loaded,packaged_copies=[str(p.relative_to(folder)) for p in copies],probe_output=result.stdout,scope='frozen audio probe with loaded library identity verified; not full GUI execution'),indent=2))
               finally:
                   pass
           PY
