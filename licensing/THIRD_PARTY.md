@@ -65,3 +65,14 @@ The release must remain a draft pending resolution of applicable distribution re
 - Proprietary components: establish redistribution permission under the actual applicable terms. Source archives do not confer that permission.
 
 Use the exact notices included with the matching dependency distributions, not a generic license-family label. Keep the matching licensing archive available alongside each distributed binary release.
+
+
+## Recipient rebuild procedure and verified scope
+
+Use the platform directory in the matching Wampa64-Licenses.zip. Extract rebuild/Wampa64_D6_Source.zip into a fresh working directory, copy rebuild/Wampa64.spec and rebuild/rebuild.py into it, and create a Python 3.12 virtual environment of the matching architecture. Follow rebuild/build.yml for the platform compiler, native codec, dependencies and exact recorded versions. Install the recorded PyInstaller and hook versions. Replace runner-specific paths in the archived spec with local paths. Build the modified dependency from the supplied source and platform recipes; for native dependencies inside a wheel, rebuild that wheel or replace its compatible native library before freezing. Run python rebuild.py --wheel /absolute/path/to/modified.whl. Do not rerun dependency installation after installing the modified wheel. The output is in dist-modified. Keep the original distribution separately.
+
+On Linux, the SDL_mixer 2.8.1 source, CMake options, modified source example and build logs are supplied in the matching inventory. Workflow 49240143861 verified compilation from modified source, exact embedded library SHA-256, execution of the modified function through a test-only runtime hook, and GUI process startup. Windows and macOS tests established binary replacement and rebuilt startup, not source recompilation of every covered dependency.
+
+For macOS, use the archived pygame-ce publisher revision and buildconfig/macdependencies/build_mac_deps.sh with its referenced native recipes, target architecture and deployment target. For Windows x64, use the archived pygame-ce Windows build scripts and recorded prebuilt provenance; the SDL_image fork source is separately archived. Preserve required notices from the original prebuilt packages. Do not treat historical FreeType or PortMidi revision uncertainty as an automatic source obligation under permissive terms; confirm the actual applicable notices and license choice. Other native components with copyleft terms require their own corresponding-source assessment.
+
+The supplied rebuild materials are intended to permit modification and relinking without requiring access to Wampa64's GitHub account. The procedure is not a guarantee that every historical upstream binary can be reproduced. In particular, exact Windows prebuilt transitive copyleft source provenance and exhaustive macOS native source coverage remain unresolved. Do not publish the draft on the strength of this procedure alone.
