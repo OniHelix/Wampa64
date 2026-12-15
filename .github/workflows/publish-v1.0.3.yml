@@ -1,0 +1,83 @@
+name: Publish Wampa64 v1.0.3
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/publish-v1.0.3.yml'
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 49547856554
+          github-token: ${{ github.token }}
+          path: release
+          pattern: Wampa64-*
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 49547856554
+          github-token: ${{ github.token }}
+          path: license-inventories
+          pattern: licensing-*
+      - uses: actions/checkout@v4
+        with:
+          path: release-source
+      - name: Include distribution notices and audit status
+        run: |
+          cp release-source/licensing/THIRD_PARTY.md license-inventories/THIRD_PARTY.md
+          cp release-source/LICENSE license-inventories/Wampa64-LICENSE.txt
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          root = Path('license-inventories')
+          rows = []
+          for p in sorted(root.rglob('final-native-reconciliation-summary.json')):
+              counts = json.loads(p.read_text())
+              rows.append(dict(platform=str(p.relative_to(root).parts[0]),binary_comparison=counts))
+          assert len(rows)==4, 'Missing platform audit'
+          (root/'DISTRIBUTION-STATUS.json').write_text(json.dumps(dict(platforms=rows,public_distribution_cleared=False,outstanding=['Applicable corresponding-source completeness and relinking obligations','Actual third-party notice completeness','Microsoft redistribution authorization','Game-derived asset rights']),indent=2))
+          PY
+      - name: Include maintainer distribution checklist
+        run: |
+          cat > license-inventories/BEFORE-PUBLIC-DISTRIBUTION.txt <<'EOF'
+          Wampa64 is intended for free, noncommercial distribution.
+          This does not waive third-party license or copyright obligations.
+
+          Technical evidence supplied:
+          - Four platform inventories, source archives, original notices and rebuild inputs.
+          - Native binary correspondence and modified-library test reports.
+          - Linux source-recompiled SDL_mixer frozen application test.
+          - Windows and macOS binary replacement and startup tests.
+
+          Remaining release conditions:
+          1. Confirm exact corresponding source for any unresolved copyleft components,
+             including Windows prebuilt transitive dependencies and macOS coverage.
+             Obtain missing material from upstream or rebuild affected components from
+             retained source before distributing them. Do not assume a checksum proves this.
+          2. Review applicable notices and relinking terms against the actual distributions.
+             Keep the matching licensing download accessible with each binary release.
+          3. Confirm Microsoft runtime redistribution eligibility under the applicable
+             Visual Studio terms and REDIST list.
+             https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files
+          4. Obtain permission or establish another lawful basis for distribution of
+             game-derived assets, or omit those assets from the distributed package.
+          5. Keep the release draft until these conditions are resolved.
+
+          No claim of legal clearance is made by this package.
+          EOF
+
+      - name: Assemble licensing download
+        run: |
+          python -m zipfile -c "release/Wampa64-zzz-Licensing-Bullshit-Nobody-Cares-About.zip" license-inventories
+          python -m zipfile -t "release/Wampa64-zzz-Licensing-Bullshit-Nobody-Cares-About.zip"
+      - name: Publish v1.0.3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "v1.0.3" release/* --target "f84bd0340de94477dfd2083239b15282483afd33" --title "Wampa64 v1.0.3" --notes "Dynamic executable allocation expansion for larger modified executables. Vanilla and modified ROM recompression tested. Four platform builds and matching licensing archive included; see distribution audit for documented limitations." --latest
