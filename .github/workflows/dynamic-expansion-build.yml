@@ -125,7 +125,7 @@ jobs:
                   message = str(message).rstrip()
                   return message if not message or message.endswith(('.', '!', '?', ':')) else message + '.'
 
-              def show_info(self, title, message):""".replace('\n    ','\n'))
+              def show_info(self, title, message):""")
           replace("message = replacements.get(message, message)", "message = Wampa64._punctuate(replacements.get(message, message))")
           replace("def show_error(self, title, message):\n        return", "def show_error(self, title, message, operation=None):\n        self.play_sfx('wampa_death' if operation in ('Decompressing', 'Compressing') else 'game_over')\n        return")
           replace("def show_warning(self, title, message):\n        return", "def show_warning(self, title, message):\n        self.play_sfx('game_over')\n        return")
