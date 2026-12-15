@@ -115,7 +115,7 @@ jobs:
           python - <<'PY'
           from pathlib import Path
           p=Path('Wampa64_GUI.py')
-          s=p.read_text()
+          s=p.read_text(encoding='utf-8')
           def replace(old,new):
               global s
               assert old in s, old
@@ -145,7 +145,7 @@ jobs:
           replace("self.show_error('Wampa64','Cannot overwrite input ROM.')", "self.show_error('Wampa64','Cannot overwrite input ROM.','Compressing')")
           replace("return self.show_error('Wampa64',str(exc))\n        dest=filedialog", "return self.show_error('Wampa64',str(exc),'Compressing')\n        dest=filedialog")
           compile(s,str(p),'exec')
-          p.write_text(s)
+          p.write_text(s, encoding='utf-8')
           PY
 
       - name: Build Linux audio codec
