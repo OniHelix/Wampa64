@@ -1,0 +1,41 @@
+name: D11D macOS native tests
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/d11d-macos-test.yml'
+      - 'Wampa64_D11D_macOS_Build_Source.zip'
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-15
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Extract source
+        run: |
+          python -m zipfile -t Wampa64_D11D_macOS_Build_Source.zip
+          python -m zipfile -e Wampa64_D11D_macOS_Build_Source.zip app
+      - name: Compile native libraries
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          bash app/native/build_macos.sh "${{ matrix.arch }}"
+          lipo -verify_arch "${{ matrix.arch }}" app/native/lzhuf_fast.dylib app/native/audio_codec.dylib
+      - name: Test encoder
+        run: python app/tests/test_native_lzhuf.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: D11D-macOS-${{ matrix.arch }}
+          path: app/native/*.dylib
+          if-no-files-found: error
