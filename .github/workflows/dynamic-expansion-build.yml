@@ -58,6 +58,56 @@ jobs:
           test -s app/native/reference.c
           python -m compileall -q app
 
+      - name: Apply and verify dynamic executable expansion
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('backend/executable_project.py')
+          p.write_text("""import struct
+          from .lzhuf_decoder import decompress_rom_block
+          from .lzhuf_encoder import compress
+          START, END, SIZE = 0x2ac0, 0x83590, 966336
+
+          def decode(rom):
+              start,end=struct.unpack_from('>II',rom,0x1f38)
+              if start!=START or not START<end<=len(rom): raise ValueError('Invalid executable pointers')
+              data,n,_=decompress_rom_block(rom,start,end)
+              if n!=SIZE: raise ValueError('Invalid executable size')
+              return data
+
+          def rebuild(rom,data):
+              if len(data)!=SIZE: raise ValueError('Executable size must remain unchanged')
+              block=len(data).to_bytes(4,'big')+compress(data)
+              capacity=END-START-3
+              growth=(max(0,len(block)-capacity)+15)&~15
+              result=bytearray(rom[:START]+block+bytes(capacity+growth-len(block))+rom[END-3:])
+              if growth:
+                  for o in list(range(0x1f3c,0x1f6c,4))+list(range(0x1f70,0x1ff0,4)):
+                      ptr=struct.unpack_from('>I',rom,o)[0]
+                      if not END<=ptr<=len(rom): raise ValueError('Unexpected relocation pointer')
+                      struct.pack_into('>I',result,o,ptr+growth)
+              result=bytes(result)
+              recovered,n,consumed=decompress_rom_block(result,START,START+len(block),eager=False)
+              if n!=SIZE or recovered!=data: raise ValueError('Executable roundtrip mismatch')
+              if consumed>len(block)-4: raise ValueError('Compressed input boundary violation')
+              return result
+          """)
+          p=Path('backend/resource_compression.py')
+          s=p.read_text()
+          if 'growth=len(out)-before' not in s:
+              old='        out=exe.rebuild(bytes(out),executable)'
+              assert s.count(old)==1
+              s=s.replace(old,'        before=len(out)\n'+old+'\n        growth=len(out)-before\n        bounds={k:(s+growth,e+growth) for k,(s,e) in bounds.items()}\n        cursor+=growth')
+              p.write_text(s)
+          assert 'growth=len(out)-before' in s
+          import shutil
+          for d in Path('.').rglob('__pycache__'):
+              shutil.rmtree(d)
+          PY
+          python -m compileall -q backend
+
       - name: Build Linux audio codec
         if: runner.os == 'Linux'
         shell: bash
@@ -1364,6 +1414,31 @@ jobs:
           name: licensing-${{ matrix.archive }}
           path: app/licensing/
           if-no-files-found: error
+
+      - name: Verify dynamic expansion in final packaged bytecode
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import sys, types
+          from PyInstaller.archive.readers import CArchiveReader
+          exe=Path('dist/Wampa64.app/Contents/MacOS/Wampa64' if sys.platform=='darwin' else 'dist/Wampa64.exe' if sys.platform=='win32' else 'dist/Wampa64')
+          a=CArchiveReader(str(exe))
+          pyz=a.open_embedded_archive(next(n for n in a.toc if n.endswith('.pyz')))
+          def codes(c):
+              yield c
+              for x in c.co_consts:
+                  if isinstance(x,types.CodeType): yield from codes(x)
+          c=pyz.extract('backend.executable_project')
+          rebuild=next(x for x in codes(c) if x.co_name=='rebuild')
+          assert 'growth' in rebuild.co_varnames
+          assert 'Unexpected relocation pointer' in rebuild.co_consts
+          assert 'Compressed executable exceeds original allocation' not in rebuild.co_consts
+          c=pyz.extract('backend.resource_compression')
+          assert any('growth' in x.co_varnames and 'bounds' in x.co_varnames for x in codes(c))
+          print('Packaged dynamic expansion verified:',exe)
+          PY
 
       - name: Prepare direct download
         shell: bash
