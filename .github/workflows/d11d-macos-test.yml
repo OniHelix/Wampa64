@@ -31,7 +31,8 @@ jobs:
         run: |
           test "$(uname -m)" = "${{ matrix.arch }}"
           bash app/native/build_macos.sh "${{ matrix.arch }}"
-          lipo -verify_arch "${{ matrix.arch }}" app/native/lzhuf_fast.dylib app/native/audio_codec.dylib
+          lipo app/native/lzhuf_fast.dylib -verify_arch "${{ matrix.arch }}"
+          lipo app/native/audio_codec.dylib -verify_arch "${{ matrix.arch }}"
       - name: Test encoder
         run: python app/tests/test_native_lzhuf.py
       - uses: actions/upload-artifact@v4
