@@ -13,17 +13,29 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          run-id: 49547856554
+          run-id: 49619020414
           github-token: ${{ github.token }}
           path: release
           pattern: Wampa64-*
           merge-multiple: true
       - uses: actions/download-artifact@v4
         with:
-          run-id: 49547856554
+          run-id: 49619020414
           github-token: ${{ github.token }}
           path: license-inventories
           pattern: licensing-*
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 49615174542
+          github-token: ${{ github.token }}
+          path: release
+          name: Wampa64-macOS-Apple-Silicon
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 49615174542
+          github-token: ${{ github.token }}
+          path: license-inventories/licensing-Wampa64-macOS-Apple-Silicon
+          name: licensing-Wampa64-macOS-Apple-Silicon
       - uses: actions/checkout@v4
         with:
           path: release-source
@@ -80,4 +92,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "v1.0.3" release/* --target "f84bd0340de94477dfd2083239b15282483afd33" --title "Wampa64 v1.0.3" --notes "Dynamic executable allocation expansion for larger modified executables. Vanilla and modified ROM recompression tested. Four platform builds and matching licensing archive included; see distribution audit for documented limitations." --latest
+          gh release upload "v1.0.3" release/* --clobber
+          gh release edit "v1.0.3" --notes "Dynamic executable allocation expansion on all four platforms. GUI punctuation and error sound corrections on Windows, Linux and macOS Intel; Apple Silicon retains previous GUI behavior. Matching platform licensing archive included; see distribution audit for documented limitations."
