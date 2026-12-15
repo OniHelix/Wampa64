@@ -50,7 +50,9 @@ jobs:
         shell: bash
         run: |
           test -s Wampa64_D9_Final_Source.zip
-          python -m zipfile -e Wampa64_D9_Final_Source.zip app
+          python -m zipfile -t Wampa64_D9_Final_Source.zip
+          python -m zipfile -e Wampa64_D9_Final_Source.zip source-extracted
+          mv source-extracted/Wampa64_D9E3g4_No_Retail_Reference_Source app
           test -s app/Wampa64_GUI.py
           test -s app/version_patches/versions.json
           test -s app/native/encoder.c
@@ -910,7 +912,7 @@ jobs:
           """
           (out/'rebuild.py').write_text(script)
           (out/'README.txt').write_text("""Modified-library rebuilding
-          Extract Wampa64_D9_Final_Source.zip into a separate directory. Use the matching
+          Extract Wampa64_D9_Final_Source.zip and enter its enclosed source directory. Use the matching
           operating system, architecture and Python version in installed-versions.txt.
           Follow build.yml for compiler, native dependencies, codec build and Python
           dependency setup. Use the archived platform-specific Wampa64.spec, reviewing
