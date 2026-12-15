@@ -1,0 +1,67 @@
+name: Wampa64 dynamic expansion platform builds
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/dynamic-expansion-build.yml'
+      - 'Wampa64_D11D_macOS_Build_Source.zip'
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: Windows-x64
+          - os: ubuntu-22.04
+            target: Linux-x64
+          - os: macos-15-intel
+            target: macOS-Intel
+          - os: macos-15
+            target: macOS-ARM64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Extract source
+        run: python -m zipfile -e Wampa64_D11D_macOS_Build_Source.zip app
+      - name: Install dependencies
+        run: python -m pip install -r app/requirements.txt pyinstaller
+      - name: Compile macOS native libraries
+        if: runner.os == 'macOS'
+        run: bash app/native/build_macos.sh "$(uname -m)"
+      - name: Test native encoder
+        working-directory: app
+        run: python tests/test_native_lzhuf.py
+      - name: Package application
+        working-directory: app
+        run: python -m PyInstaller --noconfirm Wampa64.spec
+      - name: Archive Windows application
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path app/dist/Wampa64 -DestinationPath Wampa64-Windows-x64.zip
+      - name: Archive macOS application
+        if: runner.os == 'macOS'
+        run: ditto -c -k --sequesterRsrc --keepParent app/dist/Wampa64.app Wampa64-${{ matrix.target }}.zip
+      - name: Package Linux AppImage
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p AppDir/usr/bin
+          cp -a app/dist/Wampa64/. AppDir/usr/bin/
+          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/Wampa64" "$@"\n' > AppDir/AppRun
+          chmod +x AppDir/AppRun
+          printf '[Desktop Entry]\nType=Application\nName=Wampa64\nExec=Wampa64\nIcon=wampa64\nCategories=Utility;\n' > AppDir/wampa64.desktop
+          cp app/assets/icons/challenge_point.png AppDir/wampa64.png
+          curl -fL https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage -o appimagetool
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir Wampa64-Linux-x64.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Wampa64-${{ matrix.target }}
+          path: |
+            Wampa64-*.zip
+            Wampa64-*.AppImage
+          if-no-files-found: error
