@@ -42,3 +42,5 @@ jobs:
           if-no-files-found: error
 
 # Retry after source archive upload.
+
+# Trigger native tests for dynamic executable expansion.
