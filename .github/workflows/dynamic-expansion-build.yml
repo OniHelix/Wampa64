@@ -108,6 +108,46 @@ jobs:
           PY
           python -m compileall -q backend
 
+      - name: Apply GUI punctuation and failure sound changes
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('Wampa64_GUI.py')
+          s=p.read_text()
+          def replace(old,new):
+              global s
+              assert old in s, old
+              s=s.replace(old,new)
+          replace("    def show_info(self, title, message):", """    @staticmethod
+              def _punctuate(message):
+                  message = str(message).rstrip()
+                  return message if not message or message.endswith(('.', '!', '?', ':')) else message + '.'
+
+              def show_info(self, title, message):""".replace('\n    ','\n'))
+          replace("message = replacements.get(message, message)", "message = Wampa64._punctuate(replacements.get(message, message))")
+          replace("def show_error(self, title, message):\n        return", "def show_error(self, title, message, operation=None):\n        self.play_sfx('wampa_death' if operation in ('Decompressing', 'Compressing') else 'game_over')\n        return")
+          replace("def show_warning(self, title, message):\n        return", "def show_warning(self, title, message):\n        self.play_sfx('game_over')\n        return")
+          replace("self.play_sfx('wampa_death' if self.operation=='Verifying' else 'game_over')\n                        self.show_error('Wampa64',str(error))", "self.show_error('Wampa64',str(error),self.operation)")
+          replace("self.play_sfx('wampa_death' if self.operation=='Verifying' else 'game_over')\n                            self.show_error('Wampa64',str(exc))", "self.show_error('Wampa64',str(exc),self.operation)")
+          replace("            self.play_sfx('wampa_death')\n", "")
+          replace("msg+'\\n'", "self._punctuate(msg)+'\\n'")
+          for label in ('Project: Not created','No ROM selected','ROM: Not selected','Warnings and errors appear here','✗ Verify: Failed','✓ Project: Opened (64 MiB)','✓ Project: Created (64 MiB)','✓ Wampa64 project — ready to verify','✓ Supported ROM — big-endian (ready to decompress)',' (conversion required)','✗ Unsupported ROM','Ready'):
+              replace(repr(label),repr(label+'.'))
+          replace("f'{label} — {percent}%'", "f'{label} — {percent}%.'")
+          replace("label+' — 0%'", "label+' — 0%.'")
+          replace("f'Elapsed: {seconds//60}:{seconds%60:02d}'", "f'Elapsed: {seconds//60}:{seconds%60:02d}.'")
+          replace("'Elapsed: 0:00'", "'Elapsed: 0:00.'")
+          replace("str(plan['selected_tier_mib'])+' MiB'", "str(plan['selected_tier_mib'])+' MiB.'")
+          replace("self.show_error('Wampa64','Required ROM manifest is missing.')", "self.show_error('Wampa64','Required ROM manifest is missing.','Decompressing')")
+          replace("self.show_error('Wampa64','Cannot overwrite source ROM.')", "self.show_error('Wampa64','Cannot overwrite source ROM.','Decompressing')")
+          replace("self.show_error('Wampa64','Cannot overwrite input ROM.')", "self.show_error('Wampa64','Cannot overwrite input ROM.','Compressing')")
+          replace("return self.show_error('Wampa64',str(exc))\n        dest=filedialog", "return self.show_error('Wampa64',str(exc),'Compressing')\n        dest=filedialog")
+          compile(s,str(p),'exec')
+          p.write_text(s)
+          PY
+
       - name: Build Linux audio codec
         if: runner.os == 'Linux'
         shell: bash
