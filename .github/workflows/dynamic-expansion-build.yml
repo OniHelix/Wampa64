@@ -46,6 +46,9 @@ jobs:
       - name: Archive macOS application
         if: runner.os == 'macOS'
         run: ditto -c -k --sequesterRsrc --keepParent app/dist/Wampa64.app Wampa64-${{ matrix.target }}.zip
+      - name: Install Linux packaging dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y desktop-file-utils
       - name: Package Linux AppImage
         if: runner.os == 'Linux'
         run: |
