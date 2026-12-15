@@ -39,3 +39,5 @@ jobs:
           name: D11D-macOS-${{ matrix.arch }}
           path: app/native/*.dylib
           if-no-files-found: error
+
+# Retry after source archive upload.
