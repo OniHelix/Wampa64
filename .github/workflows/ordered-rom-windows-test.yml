@@ -183,6 +183,49 @@ jobs:
           PY
           python -m compileall -q backend
 
+      - name: Correct compression execution order
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          def edit(file,old,new):
+              p=Path('backend')/file
+              s=p.read_text(encoding='utf-8')
+              assert s.count(old)==1,(file,old)
+              p.write_text(s.replace(old,new),encoding='utf-8')
+          edit('executable_project.py','def rebuild(rom,data):','def rebuild(rom,data,block=None):')
+          edit('executable_project.py',"    block=len(data).to_bytes(4,'big')+compress(data)","    if block is None: block=len(data).to_bytes(4,'big')+compress(data)")
+          p=Path('backend/audio_project.py')
+          s=p.read_text(encoding='utf-8')
+          s=s.replace('pad_intermediate=True):','pad_intermediate=True, before_scenes=None):')
+          a=s.index('    am,bank,rows=variable.rebuild(')
+          b=s.index('\n',a)
+          line=s[a:b]
+          s=s[:a]+s[b+1:]
+          a=s.index('    blocks,changes=p.prepare(')
+          s=s[:a]+line+'\n    if before_scenes: before_scenes()\n'+s[a:]
+          p.write_text(s,encoding='utf-8')
+          p=Path('backend/resource_compression.py')
+          s=p.read_text(encoding='utf-8')
+          a=s.index('    intermediate,ar=audio_project.pack(')
+          b=s.index('\n',a)
+          call=s[a:b]
+          c=s.index('    stored={};bounds={};cursor=',b)
+          d=s.index('    oldend=',c)
+          loop=s[c:d]
+          loop=loop.replace("    stored={};bounds={};cursor=resource_project.BOUNDS['C'][0]+delta","    stored={}")
+          loop=loop.replace('        stored[k]=v;bounds[k]=(cursor,cursor+len(v));cursor+=len(v)','        stored[k]=v')
+          loop=loop.replace('    stored={}\n','')
+          call=call.replace('lambda d,t,l:stage(0,d,t,l)','lambda d,t,l:stage(5,d,t,l)').replace('stage(1,d,2*t,','stage(1,d,t,').replace('stage(1,t+d,2*t,','stage(6,d,t,').replace('independent_audio=True,','independent_audio=True,before_scenes=prepare_banks,')
+          replacement="    block=None\n    if executable is not None:\n        stage(0,0,1,'Compressing main executable')\n        block=len(executable).to_bytes(4,'big')+exe.compress(executable)\n        stage(0,1,1,'Compressed main executable')\n    stored={}\n    def prepare_banks():\n"+''.join('    '+line+'\n' for line in loop.splitlines())+call+"\n    bounds={};cursor=resource_project.BOUNDS['C'][0]+delta\n    for k,v in stored.items():\n        bounds[k]=(cursor,cursor+len(v));cursor+=len(v)\n"
+          s=s[:a]+replacement+s[d:]
+          s=s.replace("        stage(6,0,1,'Compressing main executable')\n",'').replace('exe.rebuild(bytes(out),executable)','exe.rebuild(bytes(out),executable,block=block)')
+          s=s.replace('stage(5,0,1,"Removing developer messages — checking cleaned source")','stage(6,1,1,"Checking cleaned source")').replace('stage(6,0,1,"Validating ROM size and checksums")','stage(7,0,4,"Validating ROM size and checksums")').replace('stage(6,1,2,"Calculating ROM checksum")','stage(7,0,4,"Calculating ROM checksum")')
+          p.write_text(s,encoding='utf-8')
+          PY
+          python -m compileall -q backend
+
       - name: Build Linux audio codec
         if: runner.os == 'Linux'
         shell: bash
