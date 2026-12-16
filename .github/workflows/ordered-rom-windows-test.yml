@@ -1,0 +1,1521 @@
+name: Wampa64 ordered ROM Windows test
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/ordered-rom-windows-test.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            runner: windows-2022
+            archive: Wampa64-Windows-x64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ runner.os == 'Linux' && '3.12.16' || '3.12.10' }}
+
+      - name: Install Linux GUI runtime libraries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk libasound2 libgl1 libx11-6 libxext6 libxrender1 libxrandr2 libxcursor1 libxi6 xvfb
+
+      - name: Extract Wampa64 source
+        shell: bash
+        run: |
+          test -s Wampa64_D11D_macOS_Build_Source.zip
+          python -m zipfile -t Wampa64_D11D_macOS_Build_Source.zip
+          python -m zipfile -e Wampa64_D11D_macOS_Build_Source.zip app
+          test -s app/Wampa64_GUI.py
+          test -s app/version_patches/versions.json
+          test -s app/native/encoder.c
+          test -s app/native/reference.c
+          python -m compileall -q app
+
+      - name: Apply and verify dynamic executable expansion
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('backend/executable_project.py')
+          p.write_text("""import struct
+          from .lzhuf_decoder import decompress_rom_block
+          from .lzhuf_encoder import compress
+          START, END, SIZE = 0x2ac0, 0x83590, 966336
+
+          def decode(rom):
+              start,end=struct.unpack_from('>II',rom,0x1f38)
+              if start!=START or not START<end<=len(rom): raise ValueError('Invalid executable pointers')
+              data,n,_=decompress_rom_block(rom,start,end)
+              if n!=SIZE: raise ValueError('Invalid executable size')
+              return data
+
+          def rebuild(rom,data):
+              if len(data)!=SIZE: raise ValueError('Executable size must remain unchanged')
+              block=len(data).to_bytes(4,'big')+compress(data)
+              capacity=END-START-3
+              growth=(max(0,len(block)-capacity)+15)&~15
+              result=bytearray(rom[:START]+block+bytes(capacity+growth-len(block))+rom[END-3:])
+              if growth:
+                  for o in list(range(0x1f3c,0x1f6c,4))+list(range(0x1f70,0x1ff0,4)):
+                      ptr=struct.unpack_from('>I',rom,o)[0]
+                      if not END<=ptr<=len(rom): raise ValueError('Unexpected relocation pointer')
+                      struct.pack_into('>I',result,o,ptr+growth)
+              result=bytes(result)
+              recovered,n,consumed=decompress_rom_block(result,START,START+len(block),eager=False)
+              if n!=SIZE or recovered!=data: raise ValueError('Executable roundtrip mismatch')
+              if consumed>len(block)-4: raise ValueError('Compressed input boundary violation')
+              return result
+          """)
+          p=Path('backend/resource_compression.py')
+          s=p.read_text()
+          if 'growth=len(out)-before' not in s:
+              old='        out=exe.rebuild(bytes(out),executable)'
+              assert s.count(old)==1
+              s=s.replace(old,'        before=len(out)\n'+old+'\n        growth=len(out)-before\n        bounds={k:(s+growth,e+growth) for k,(s,e) in bounds.items()}\n        cursor+=growth')
+              p.write_text(s)
+          assert 'growth=len(out)-before' in s
+          import shutil
+          for d in Path('.').rglob('__pycache__'):
+              shutil.rmtree(d)
+          PY
+          python -m compileall -q backend
+
+      - name: Apply GUI punctuation and failure sound changes
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('Wampa64_GUI.py')
+          s=p.read_text(encoding='utf-8')
+          def replace(old,new):
+              global s
+              assert old in s, old
+              s=s.replace(old,new)
+          replace("    def show_info(self, title, message):", """    @staticmethod
+              def _punctuate(message):
+                  message = str(message).rstrip()
+                  return message if not message or message.endswith(('.', '!', '?', ':')) else message + '.'
+
+              def show_info(self, title, message):""")
+          replace("message = replacements.get(message, message)", "message = Wampa64._punctuate(replacements.get(message, message))")
+          replace("def show_error(self, title, message):\n        return", "def show_error(self, title, message, operation=None):\n        self.play_sfx('wampa_death' if operation in ('Decompressing', 'Compressing') else 'game_over')\n        return")
+          replace("def show_warning(self, title, message):\n        return", "def show_warning(self, title, message):\n        self.play_sfx('game_over')\n        return")
+          replace("self.play_sfx('wampa_death' if self.operation=='Verifying' else 'game_over')\n                        self.show_error('Wampa64',str(error))", "self.show_error('Wampa64',str(error),self.operation)")
+          replace("self.play_sfx('wampa_death' if self.operation=='Verifying' else 'game_over')\n                            self.show_error('Wampa64',str(exc))", "self.show_error('Wampa64',str(exc),self.operation)")
+          replace("            self.play_sfx('wampa_death')\n", "")
+          replace("msg+'\\n'", "self._punctuate(msg)+'\\n'")
+          for label in ('Project: Not created','No ROM selected','ROM: Not selected','Warnings and errors appear here','✗ Verify: Failed','✓ Project: Opened (64 MiB)','✓ Project: Created (64 MiB)','✓ Wampa64 project — ready to verify','✓ Supported ROM — big-endian (ready to decompress)',' (conversion required)','✗ Unsupported ROM','Ready'):
+              replace(repr(label),repr(label+'.'))
+          replace("f'{label} — {percent}%'", "f'{label} — {percent}%.'")
+          replace("label+' — 0%'", "label+' — 0%.'")
+          replace("f'Elapsed: {seconds//60}:{seconds%60:02d}'", "f'Elapsed: {seconds//60}:{seconds%60:02d}.'")
+          replace("'Elapsed: 0:00'", "'Elapsed: 0:00.'")
+          replace("str(plan['selected_tier_mib'])+' MiB'", "str(plan['selected_tier_mib'])+' MiB.'")
+          replace("self.show_error('Wampa64','Required ROM manifest is missing.')", "self.show_error('Wampa64','Required ROM manifest is missing.','Decompressing')")
+          replace("self.show_error('Wampa64','Cannot overwrite source ROM.')", "self.show_error('Wampa64','Cannot overwrite source ROM.','Decompressing')")
+          replace("self.show_error('Wampa64','Cannot overwrite input ROM.')", "self.show_error('Wampa64','Cannot overwrite input ROM.','Compressing')")
+          replace("return self.show_error('Wampa64',str(exc))\n        dest=filedialog", "return self.show_error('Wampa64',str(exc),'Compressing')\n        dest=filedialog")
+          compile(s,str(p),'exec')
+          p.write_text(s, encoding='utf-8')
+          PY
+
+      - name: Integrate ordered ROM compressor
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('backend')
+          def edit(f,a,b):
+              q=p/f
+              s=q.read_text(encoding='utf-8')
+              assert a in s,(f,a)
+              q.write_text(s.replace(a,b),encoding='utf-8')
+          edit('compact_metadata.py','if (offset,length)!=(native_prefix.OFFSET,native_prefix.LENGTH):','if (offset,length) not in ((0,native_prefix.LENGTH),(native_prefix.OFFSET,native_prefix.LENGTH)):')
+          edit('native_prefix.py',"    if metadata['native_prefix'] !=", "    if metadata['native_prefix'] == {'offset':0,'length':LENGTH}:\n        from . import native_tables\n        prefix=bytearray(ws[:LENGTH]); native_tables.restore_retail(prefix,metadata)\n        if hashlib.sha256(prefix).hexdigest() != 'c78e860ac335d17358962f75c7071f8215edbab64e3233bf4ce30e8022c7ee4e':\n            raise ValueError('Native prefix mismatch')\n        return\n    if metadata['native_prefix'] !=")
+          edit('native_prefix.py','        body[OFFSET:OFFSET+CAPACITY] = bytes(CAPACITY)',"        o=metadata['native_prefix']['offset']; n=LENGTH if o==0 else CAPACITY\n        body[o:o+n] = bytes(n)")
+          edit('resource_project.py',"limit=native_prefix.OFFSET if 'native_prefix' in m else tail","ordered=m.get('native_prefix',{}).get('offset')==0\n    limit=tail if ordered else native_prefix.OFFSET if 'native_prefix' in m else tail")
+          edit('resource_project.py','cap!=P.align(n,4096) or o%4096','cap!=(n if ordered else P.align(n,4096)) or o%(16 if ordered else 4096)')
+          edit('resource_project.py','allranges=sorted(prior+ranges)','allranges=sorted(prior+ranges+([(0,native_prefix.LENGTH)] if ordered else []))')
+          edit('scene_pipeline.py',"if at%(0x1000 if meta['format'].endswith('v2') else 16) or cap%(0x1000 if meta['format'].endswith('v2') else 16)","if at%(0x1000 if meta['format'].endswith('v2') and i!=0 else 16) or (at+cap)%(0x1000 if meta['format'].endswith('v2') else 16)")
+          edit('resource_compression.py',"ws[native_prefix.OFFSET:native_prefix.OFFSET+native_prefix.LENGTH]","prefix")
+          edit('resource_compression.py',"    raw={}","    po=m['native_prefix']['offset']; prefix=bytearray(ws[po:po+native_prefix.LENGTH])\n    if po==0: native_tables.restore_retail(prefix,m)\n    prefix=bytes(prefix)\n    raw={}")
+          edit('resource_compression.py','native_tables.rebuild(out,prefix,bounds,lengths)','native_tables.rebuild(out,intermediate[:native_prefix.LENGTH],bounds,lengths)')
+          with (p/'native_tables.py').open('a',encoding='utf-8') as f:
+              f.write('\n\ndef restore_retail(prefix, metadata):\n    for o,v in '+repr([(7992,10944),(7996,538000),(8000,538000),(8004,558736),(8008,558736),(8012,5146880),(8016,6393680),(8020,6675808),(8024,6675808),(8028,6805888),(8032,5146880),(8036,6393680),(8040,6805888)]+[(8048+4*i,v) for i,v in enumerate([6805888,6877120,6951440,7132176,7286448,7600160,7991104,8027136,8322800,8819664,8870768,9024240,9043184,9053872,9126464,9419120,9838384,9917056,10209008,10328144,10354704,10577616,10827808,11004080,11075472,11210832,11667168,11998576,12286192,12353536,12392992,12466960,16848448,16851536,16957952,16931488,17090928,17168160,16813248,17072880,17274080,16828320,16930688,16796160,16787904,16849808,17069872,17196480,16855888,17069168,16896352,16803776,17000128,17027408,16953488,16848608,16912576,17233552,17108624,17064832,16844560,16816672,16851184,16879552])])+':\n        struct.pack_into(">I",prefix,o,v)\n')
+          PY
+          python -m compileall -q backend
+
+      - name: Build Linux audio codec
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cc -shared -fPIC -O2 -o app/native/audio_codec.so app/native/encoder.c app/native/reference.c
+
+      - name: Build macOS audio codec
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          bash app/native/build_macos.sh "$(uname -m)"
+          file app/native/audio_codec.dylib
+
+      - name: Install packaging dependencies
+        shell: bash
+        working-directory: app
+        run: |
+          python -m pip install pip==26.3.1 setuptools==84.2.1
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get install -y libsdl2-dev libsdl2-image-dev libsdl2-ttf-dev libfreetype6-dev libportmidi-dev
+            mkdir -p licensing/source/pygame-local-build licensing/local-wheels
+            curl --fail --location --retry 3 https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.8.1/SDL2_mixer-2.8.1.tar.gz -o licensing/source/pygame-local-build/SDL2_mixer-2.8.1.tar.gz
+            tar -xf licensing/source/pygame-local-build/SDL2_mixer-2.8.1.tar.gz -C "$RUNNER_TEMP"
+            cmake -S "$RUNNER_TEMP/SDL2_mixer-2.8.1" -B "$RUNNER_TEMP/mixer-build" -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/mixer-install" -DCMAKE_INSTALL_LIBDIR=lib -DSDL2MIXER_MIDI=OFF -DSDL2MIXER_MOD=OFF -DSDL2MIXER_OPUS=OFF -DSDL2MIXER_WAVPACK=OFF -DSDL2MIXER_CMD=OFF -DSDL2MIXER_WAVE=ON -DSDL2MIXER_VORBIS=STB -DSDL2MIXER_FLAC=ON -DSDL2MIXER_FLAC_DRFLAC=ON -DSDL2MIXER_MP3=ON -DSDL2MIXER_MP3_MINIMP3=ON -DSDL2MIXER_VENDORED=OFF -DSDL2MIXER_SAMPLES=OFF -DBUILD_SHARED_LIBS=ON 2>&1 | tee licensing/sdl-mixer-configure.log
+            cmake --build "$RUNNER_TEMP/mixer-build" --parallel 2 2>&1 | tee licensing/sdl-mixer-build.log
+            cmake --install "$RUNNER_TEMP/mixer-build"
+            cp "$RUNNER_TEMP/mixer-build/CMakeCache.txt" licensing/sdl-mixer-CMakeCache.txt
+            export PKG_CONFIG_PATH="$RUNNER_TEMP/mixer-install/lib/pkgconfig:$RUNNER_TEMP/mixer-install/lib64/pkgconfig:$PKG_CONFIG_PATH"
+            export CFLAGS="-I$RUNNER_TEMP/mixer-install/include/SDL2 ${CFLAGS:-}"
+            export LDFLAGS="-L$RUNNER_TEMP/mixer-install/lib ${LDFLAGS:-}"
+            export LIBRARY_PATH="$RUNNER_TEMP/mixer-install/lib:$RUNNER_TEMP/mixer-install/lib64"
+            export LD_LIBRARY_PATH="$LIBRARY_PATH:$LD_LIBRARY_PATH"
+            echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+            pkg-config --modversion SDL2_mixer
+            test "$(pkg-config --modversion SDL2_mixer)" = "2.8.1"
+            sha256sum licensing/source/pygame-local-build/SDL2_mixer-2.8.1.tar.gz > licensing/sdl-mixer-source.sha256
+            python -m pip download --no-deps --no-binary=:all: pygame-ce==2.5.8 -d licensing/source/pygame-local-build
+            python -m pip wheel --no-deps --no-cache-dir licensing/source/pygame-local-build/pygame_ce-*.tar.gz -w licensing/local-wheels 2>&1 | tee licensing/pygame-build.log
+            python -m pip install licensing/local-wheels/pygame_ce-*.whl
+            python -c "import pygame; assert pygame.mixer.get_sdl_mixer_version() == (2,8,1), pygame.mixer.get_sdl_mixer_version()"
+            SDL_AUDIODRIVER=dummy python -c "import pygame, io, wave; pygame.mixer.init(); b=io.BytesIO(); w=wave.open(b,'wb'); w.setparams((1,2,22050,0,'NONE','not compressed')); w.writeframes(bytes(4410)); w.close(); data=b.getvalue(); pygame.mixer.Sound(io.BytesIO(data)).play(); pygame.mixer.music.load(io.BytesIO(data),'wav'); pygame.mixer.music.play(); pygame.mixer.quit()"
+            dpkg-query -W > licensing/pygame-build-system-packages.txt
+            python -m pip freeze --all > licensing/pygame-build-python-packages.txt
+          fi
+          python -m pip install -r requirements.txt pygame-ce==2.5.8 numpy==2.5.5 pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.11 altgraph==0.17.5 packaging==26.4
+          if [ "$RUNNER_OS" = "macOS" ]; then python -m pip install macholib==1.16.4 certifi==2026.11.20; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then python -m pip install pefile==2024.8.26 pywin32-ctypes==0.2.3; fi
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            python -m pip install --force-reinstall --no-deps licensing/local-wheels/pygame_ce-*.whl
+          fi
+          python -c "import tkinter, pygame, numpy; print('GUI and audio imports OK')"
+
+      - name: Test native LZHUF encoder
+        shell: bash
+        working-directory: app
+        run: python tests/test_native_lzhuf.py
+
+      - name: Collect dependency licensing inventory
+        shell: bash
+        working-directory: app
+        run: |
+          mkdir -p licensing
+          cp ../LICENSE licensing/Wampa64-MIT.txt
+          cp ../licensing/THIRD_PARTY.md licensing/
+          python - <<'PY'
+          import hashlib, json, urllib.request
+          import importlib.metadata as md
+          from pathlib import Path
+          for package in ('pygame-ce', 'numpy', 'pyinstaller'):
+              version = md.version(package)
+              with urllib.request.urlopen(f'https://pypi.org/pypi/{package}/{version}/json', timeout=60) as response:
+                  metadata = json.load(response)
+              source = next(x for x in metadata['urls'] if x['packagetype'] == 'sdist')
+              with urllib.request.urlopen(source['url'], timeout=120) as response:
+                  data = response.read()
+              if hashlib.sha256(data).hexdigest() != source['digests']['sha256']:
+                  raise RuntimeError(package + ' source checksum mismatch')
+              dest = Path('licensing/source') / package
+              dest.mkdir(parents=True, exist_ok=True)
+              (dest / Path(source['filename']).name).write_bytes(data)
+              (dest / 'provenance.json').write_text(json.dumps(source, indent=2))
+          PY
+          python -m pip freeze --all > licensing/installed-versions.txt
+          python - <<'PY'
+          import importlib.metadata as md
+          from pathlib import Path
+          import shutil, sys
+          root = Path('licensing')
+          for d in md.distributions():
+              name = d.metadata['Name']
+              dest = root / (name + '-' + d.version)
+              for i, f in enumerate(d.files or []):
+                  if any(x in f.name.lower() for x in ('license', 'licence', 'copying', 'copyright', 'notice')):
+                      src = Path(d.locate_file(f))
+                      if src.is_file():
+                          dest.mkdir(parents=True, exist_ok=True)
+                          shutil.copyfile(src, dest / (str(i) + '-' + f.name))
+          (root / 'python-version.txt').write_text(sys.version)
+          import tarfile
+          for archive in (root / 'source').rglob('*.tar.gz'):
+              with tarfile.open(archive) as t:
+                  for member in t.getmembers():
+                      if member.isfile() and any(x in Path(member.name).name.lower() for x in ('license','licence','copying','copyright','notice')):
+                          dest = root / 'source-notices' / member.name
+                          if '..' not in Path(member.name).parts and not Path(member.name).is_absolute():
+                              dest.parent.mkdir(parents=True, exist_ok=True)
+                              dest.write_bytes(t.extractfile(member).read())
+          PY
+
+      - name: Package standalone application
+        shell: bash
+        working-directory: app
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            python -m PyInstaller --clean --noconfirm Wampa64.spec
+          else
+            python -c "from pathlib import Path; p=Path('Wampa64.spec'); s=p.read_text(); s=s.replace('pyz, analysis.scripts, [],','pyz, analysis.scripts, analysis.binaries, analysis.datas, [] ,').replace('exclude_binaries=True,','exclude_binaries=False,'); s=s.split('coll = COLLECT')[0]; p.write_text(s)"
+            if [ "${{ runner.os }}" = "Linux" ]; then
+              python - <<'PY'
+          import ast
+          from pathlib import Path
+          p = Path('Wampa64.spec')
+          s = p.read_text()
+          tree = ast.parse(s)
+          calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'Analysis']
+          assert len(calls) == 1
+          call = calls[0]
+          kw = next((k for k in call.keywords if k.arg == 'excludes'), None)
+          if kw:
+              assert isinstance(kw.value, ast.List)
+              kw.value.elts.append(ast.Constant('readline'))
+          else:
+              call.keywords.append(ast.keyword(arg='excludes', value=ast.List(elts=[ast.Constant('readline')], ctx=ast.Load())))
+          p.write_text(ast.unparse(tree) + '\n')
+          PY
+            fi
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              python - <<'PY'
+          import ast
+          from pathlib import Path
+          p = Path('Wampa64.spec')
+          tree = ast.parse(p.read_text())
+          for i, node in enumerate(tree.body):
+              if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == 'Analysis':
+                  assert any(isinstance(t, ast.Name) and t.id == 'analysis' for t in node.targets)
+                  tree.body[i+1:i+1] = ast.parse("analysis.binaries = [entry for entry in analysis.binaries if not (entry[0].replace(chr(92), '/').split('/')[-1].lower().startswith(('api-ms-win-crt-', 'api-ms-win-core-')) or entry[0].replace(chr(92), '/').split('/')[-1].lower() == 'ucrtbase.dll')]").body
+                  break
+          else:
+              raise RuntimeError('Analysis assignment not found')
+          import os, subprocess, json, hashlib
+          vswhere = Path(os.environ['ProgramFiles(x86)'])/'Microsoft Visual Studio'/'Installer'/'vswhere.exe'
+          install = Path(subprocess.check_output([str(vswhere),'-latest','-products','*','-requires','Microsoft.VisualStudio.Component.VC.Tools.x86.x64','-property','installationPath'],text=True).strip())
+          base = install/'VC'/'Redist'/'MSVC'
+          names = ('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll')
+          folders = [p for p in base.glob('*/x64/Microsoft.VC*.CRT') if all((p/n).is_file() for n in names)]
+          assert folders, 'Official x64 CRT redistributable directory not found'
+          folder = max(folders,key=lambda p:tuple(int(x) for x in p.parent.parent.name.split('.')))
+          replacements = {n:str(folder/n) for n in names}
+          for i,node in enumerate(tree.body):
+              if isinstance(node,ast.Assign) and any(isinstance(t,ast.Attribute) and t.attr=='binaries' for t in node.targets):
+                  tree.body[i+1:i+1] = ast.parse("runtime_paths = "+repr(replacements)+"\nanalysis.binaries = [(n, runtime_paths.get(n.replace(chr(92), '/').split('/')[-1].lower(), p), k) for n,p,k in analysis.binaries]\nanalysis.datas = [(n, runtime_paths.get(n.replace(chr(92), '/').split('/')[-1].lower(), p), k) for n,p,k in analysis.datas]\nanalysis.binaries += [(n,p,'BINARY') for n,p in runtime_paths.items() if not any(e[0].replace(chr(92), '/').split('/')[-1].lower() == n for e in analysis.binaries)]").body
+                  break
+          else:
+              raise RuntimeError('Binary filter not found')
+          Path('licensing/microsoft-redist-origin.json').write_text(json.dumps({n:dict(path=p,sha256=hashlib.sha256(Path(p).read_bytes()).hexdigest()) for n,p in replacements.items()},indent=2))
+          p.write_text(ast.unparse(tree)+'\n')
+          PY
+            fi
+            python -m PyInstaller --clean --noconfirm Wampa64.spec
+          fi
+
+      - name: Ad-hoc sign macOS application
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          test -d app/dist/Wampa64.app
+          python -c "import plistlib; from pathlib import Path; p=Path('app/dist/Wampa64.app/Contents/Info.plist'); d=plistlib.loads(p.read_bytes()); d.update(CFBundleShortVersionString='1.0.2', CFBundleVersion='1.0.2'); p.write_bytes(plistlib.dumps(d)); assert plistlib.loads(p.read_bytes())['CFBundleShortVersionString']=='1.0.2'"
+          codesign --force --deep --sign - app/dist/Wampa64.app
+          codesign --verify --deep --strict --verbose=2 app/dist/Wampa64.app
+
+      - name: Check packaged application
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            test -s app/dist/Wampa64.app/Contents/MacOS/Wampa64
+          elif [ "${{ runner.os }}" = "Windows" ]; then
+            test -s app/dist/Wampa64.exe
+          else
+            test -x app/dist/Wampa64
+          fi
+
+      - name: Record actual packaged native dependencies
+        shell: bash
+        working-directory: app
+        run: |
+          cp build/Wampa64/Analysis-00.toc licensing/
+          python - <<'PY'
+          import ast, hashlib, json
+          from pathlib import Path
+          import sys
+          records = []
+          def walk(x):
+              if isinstance(x, (tuple, list)):
+                  if len(x) == 3 and all(isinstance(v, str) for v in x) and x[2] in ('BINARY', 'EXTENSION'):
+                      p = Path(x[1])
+                      if p.is_file():
+                          records.append(dict(name=x[0], source=x[1], kind=x[2], sha256=hashlib.sha256(p.read_bytes()).hexdigest()))
+                  else:
+                      for v in x:
+                          walk(v)
+          walk(ast.literal_eval(Path('licensing/Analysis-00.toc').read_text(encoding='utf-8')))
+          if sys.platform == 'win32':
+              from PyInstaller.archive.readers import CArchiveReader
+              archive = CArchiveReader('dist/Wampa64.exe')
+              def normalized(name):
+                  return name.replace(chr(92), '/').lower()
+              actual = {normalized(name) for name in archive.toc}
+              origins = json.loads(Path('licensing/microsoft-redist-origin.json').read_text())
+              for name, origin in origins.items():
+                  members = [n for n in archive.toc if normalized(n).split('/')[-1] == name]
+                  assert members, 'Missing CRT: '+name
+                  for member in members:
+                      assert hashlib.sha256(archive.extract(member)).hexdigest() == origin['sha256'], 'CRT changed during packaging: '+member
+              for r in records:
+                  name = normalized(r['name']).split('/')[-1]
+                  if name in origins:
+                      r.update(source=origins[name]['path'],sha256=origins[name]['sha256'])
+
+              excluded = [name for name in actual if name.split('/')[-1].startswith(('api-ms-win-crt-', 'api-ms-win-core-')) or name.split('/')[-1] == 'ucrtbase.dll']
+              assert not excluded, 'Unexpected bundled Windows system DLLs: '+str(excluded)
+              Path('licensing/windows-executable-members.json').write_text(json.dumps(sorted(actual),indent=2))
+              records = [r for r in records if normalized(r['name']) in actual]
+          assert records, 'No native dependencies found'
+          if sys.platform.startswith('linux'):
+              assert not any('readline' in Path(r['name']).name.lower() for r in records), 'Readline still bundled'
+          Path('licensing/native-binaries.json').write_text(json.dumps(records, indent=2))
+          PY
+
+      - name: Collect native provider copyright notices
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import json, shutil, subprocess, sys, sysconfig
+          from pathlib import Path
+          root = Path('licensing/native-notices')
+          root.mkdir(parents=True, exist_ok=True)
+          records = json.loads(Path('licensing/native-binaries.json').read_text())
+          def copy(src, provider):
+              dest = root / provider / src.name
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(src, dest)
+              return str(dest)
+          def notices(folder, provider):
+              if not folder.is_dir():
+                  return []
+              return [copy(p, provider) for p in folder.iterdir() if p.is_file() and any(k in p.name.lower() for k in ('license','licence','copying','copyright','notice'))]
+          python_notices = notices(Path(sys.base_prefix), 'CPython')
+          python_notices += notices(Path(sysconfig.get_path('stdlib')), 'CPython')
+          for r in records:
+              p = Path(r['source'])
+              found = []
+              if sys.platform.startswith('linux'):
+                  for candidate in dict.fromkeys([str(p), str(p.resolve()), str(p).replace('/usr/lib/', '/lib/', 1), str(p).replace('/lib/', '/usr/lib/', 1)]):
+                      result = subprocess.run(['dpkg-query','-S',candidate], capture_output=True, text=True)
+                      if result.returncode == 0:
+                          for line in result.stdout.splitlines():
+                              package = line.split(': ',1)[0]
+                              doc = Path('/usr/share/doc') / package.split(':')[0] / 'copyright'
+                              if doc.is_file():
+                                  found.append(copy(doc, package.replace(':','-')))
+                          if found:
+                              break
+              for parent in [p.parent, p.parent.parent]:
+                  found += notices(parent, parent.name.replace(':','-'))
+              r['provider_notice_candidates'] = sorted(set(found))
+          Path('licensing/native-notice-index.json').write_text(json.dumps(records, indent=2))
+          Path('licensing/native-notice-review.json').write_text(json.dumps([r for r in records if not r['provider_notice_candidates']], indent=2))
+          PY
+
+      - name: Establish native source package provenance
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import json, subprocess, sys, urllib.request, hashlib
+          from pathlib import Path
+          root = Path('licensing')
+          records = json.loads((root / 'native-binaries.json').read_text())
+          sources = {}
+          for r in records:
+              p = Path(r['source'])
+              if sys.platform.startswith('linux'):
+                  for candidate in dict.fromkeys([str(p), str(p.resolve()), str(p).replace('/usr/lib/', '/lib/', 1)]):
+                      q = subprocess.run(['dpkg-query','-S',candidate],capture_output=True,text=True)
+                      if q.returncode:
+                          continue
+                      package = q.stdout.splitlines()[0].split(': ',1)[0]
+                      q = subprocess.run(['dpkg-query','-W','-f=${source:Package}\t${source:Version}',package],capture_output=True,text=True)
+                      if q.returncode == 0 and '\t' in q.stdout:
+                          name, version = q.stdout.split('\t',1)
+                          r['source_package'] = name
+                          r['source_version'] = version
+                          sources[name + '=' + version] = {'package':name,'version':version,'provider':'Ubuntu'}
+                          break
+          (root / 'native-source-packages.json').write_text(json.dumps(sources,indent=2))
+          (root / 'native-source-mapping.json').write_text(json.dumps(records,indent=2))
+          (root / 'native-source-unresolved.json').write_text(json.dumps([r for r in records if 'source_package' not in r],indent=2))
+          version = sys.version.split()[0]
+          url = f'https://www.python.org/ftp/python/{version}/Python-{version}.tar.xz'
+          with urllib.request.urlopen(url,timeout=120) as response:
+              data = response.read()
+          dest = root / 'source' / 'cpython'
+          dest.mkdir(parents=True,exist_ok=True)
+          (dest / f'Python-{version}.tar.xz').write_bytes(data)
+          (dest / 'provenance.json').write_text(json.dumps({'url':url,'sha256':hashlib.sha256(data).hexdigest()},indent=2))
+          PY
+
+      - name: Archive exact Ubuntu native source packages
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: app
+        run: |
+          # Enable source repositories matching the runner's binary repositories.
+          for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+            if [ -f "$f" ]; then
+              sudo sed -n 's/^deb /deb-src /p' "$f" | sudo tee -a /etc/apt/sources.list.d/wampa64-source.list >/dev/null
+            fi
+          done
+          for f in /etc/apt/sources.list.d/*.sources; do
+            if [ -f "$f" ]; then
+              sudo sed -i 's/^Types: deb$/Types: deb deb-src/' "$f"
+            fi
+          done
+          sudo apt-get update
+          python - <<'PY'
+          import hashlib, json, subprocess
+          from pathlib import Path
+          root = Path('licensing')
+          packages = json.loads((root / 'native-source-packages.json').read_text())
+          results = []
+          for entry in packages.values():
+              name, version = entry['package'], entry['version']
+              dest = root / 'source' / 'ubuntu' / name
+              dest.mkdir(parents=True, exist_ok=True)
+              result = subprocess.run(['apt-get', 'source', '--download-only', name + '=' + version], cwd=dest, capture_output=True, text=True)
+              if result.returncode and name == 'expat':
+                  import urllib.request
+                  bases = [
+                      'https://snapshot.ubuntu.com/ubuntu/20261208T120000Z/pool/main/e/expat/',
+                      'https://snapshot.ubuntu.com/ubuntu/20261212T120000Z/pool/main/e/expat/',
+                      'https://security.ubuntu.com/ubuntu/pool/main/e/expat/',
+                      'https://archive.ubuntu.com/ubuntu/pool/main/e/expat/',
+                      'https://launchpad.net/ubuntu/+source/expat/' + version + '/+files/',
+                  ]
+                  def retrieve(filename):
+                      errors = []
+                      for base in bases:
+                          try:
+                              with urllib.request.urlopen(base + filename, timeout=45) as response:
+                                  return response.read()
+                          except Exception as exc:
+                              errors.append(base + str(exc))
+                      raise RuntimeError('; '.join(errors))
+                  dsc = 'expat_' + version.split(':')[-1] + '.dsc'
+                  try:
+                      data = retrieve(dsc)
+                      manifest = data.decode('utf-8')
+                      assert 'Version: ' + version in manifest.splitlines()
+                      lines = manifest.splitlines()
+                      entries = []
+                      for line in lines[lines.index('Checksums-Sha256:') + 1:]:
+                          if not line.startswith(' '):
+                              break
+                          digest, size, filename = line.split()
+                          assert Path(filename).name == filename
+                          payload = retrieve(filename)
+                          assert len(payload) == int(size) and hashlib.sha256(payload).hexdigest() == digest
+                          entries.append((filename, payload))
+                      assert entries
+                      for filename, payload in entries:
+                          (dest / filename).write_bytes(payload)
+                      (dest / dsc).write_bytes(data)
+                      result = subprocess.CompletedProcess([], 0, '', 'Exact Launchpad source retrieved')
+                  except Exception as exc:
+                      result = subprocess.CompletedProcess([], 1, '', result.stderr + str(exc))
+              files = [dict(name=p.name, sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in sorted(dest.iterdir()) if p.is_file()]
+              results.append(dict(package=name, version=version, success=result.returncode == 0 and any(p['name'].endswith('.dsc') for p in files), files=files, diagnostic=result.stderr))
+          (root / 'ubuntu-source-archive-results.json').write_text(json.dumps(results, indent=2))
+          PY
+
+      - name: Archive upstream native dependency build recipes
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import importlib.metadata as md
+          import subprocess, json
+          from pathlib import Path
+          version = md.version('pygame-ce')
+          url = 'https://github.com/pygame-community/pygame-ce.git'
+          dest = Path('licensing/source/pygame-upstream')
+          dest.mkdir(parents=True, exist_ok=True)
+          repo = Path('pygame-upstream-review')
+          subprocess.run(['git','clone','--depth','1','--branch',version,url,str(repo)],check=True)
+          subprocess.run(['git','-C',str(repo),'submodule','update','--init','--recursive'],check=True)
+          submodules = subprocess.check_output(['git','-C',str(repo),'submodule','status','--recursive'],text=True)
+          (dest/'submodules.txt').write_text(submodules)
+          import tarfile
+          with tarfile.open(dest/'upstream-with-submodules.tar.gz','w:gz') as archive:
+              archive.add(repo,arcname='pygame-ce',filter=lambda member: None if '.git' in Path(member.name).parts else member)
+          revision = subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()
+          subprocess.run(['git','-C',str(repo),'archive','--format=tar.gz','-o',str((dest/'upstream.tar.gz').resolve()),'HEAD'],check=True)
+          (dest/'revision.json').write_text(json.dumps({'repository':url,'revision':revision,'tag':version},indent=2))
+          PY
+
+      - name: Archive Windows pygame SDL_image fork
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: app
+        run: |
+          set -euo pipefail
+          dest="$PWD/licensing/source/pygame-windows-sdl-image"
+          mkdir -p "$dest"
+          git clone --branch 2.8.12-pgce --single-branch https://github.com/pygame-community/SDL_image.git "$RUNNER_TEMP/pygame-sdl-image"
+          cd "$RUNNER_TEMP/pygame-sdl-image"
+          test "$(git rev-parse HEAD)" = fb982179c6ddc01b66b8e2fd4d8b1ded10d3814a
+          git submodule update --init --recursive
+          git rev-parse HEAD > "$dest/revision.txt"
+          git submodule status --recursive > "$dest/submodules.txt"
+          tar --exclude=.git -czf "$dest/SDL_image-2.8.12-pgce.tar.gz" .
+          cd "$dest"
+          sha256sum SDL_image-2.8.12-pgce.tar.gz > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Collect recipe-pinned SDL and native sources
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import hashlib, json, urllib.request
+          from pathlib import Path
+          root = Path('pygame-upstream-review/buildconfig/manylinux-build/docker_base')
+          dest = Path('licensing/source/pygame-native')
+          dest.mkdir(parents=True, exist_ok=True)
+          urls = {
+              'SDL2-2.32.10.tar.gz': 'https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz',
+              'SDL2_image-2.8.12.tar.gz': 'https://github.com/libsdl-org/SDL_image/releases/download/release-2.8.12/SDL2_image-2.8.12.tar.gz',
+              'SDL2_mixer-2.8.2.tar.gz': 'https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.8.2/SDL2_mixer-2.8.2.tar.gz',
+              'SDL2_ttf-2.24.0.tar.gz': 'https://github.com/libsdl-org/SDL_ttf/releases/download/release-2.24.0/SDL2_ttf-2.24.0.tar.gz',
+              'freetype-2.14.3.tar.gz': 'https://github.com/pygame-community/pygame-ce/releases/download/2.1.3/freetype-2.14.3.tar.gz',
+              'harfbuzz-14.3.0.tar.xz': 'https://github.com/harfbuzz/harfbuzz/releases/download/14.3.0/harfbuzz-14.3.0.tar.xz',
+              'portmidi-2.0.7.tar.gz': 'https://github.com/PortMidi/portmidi/archive/refs/tags/v2.0.7.tar.gz',
+          }
+          urls.update({
+              "alsa-lib-1.2.16.1.tar.bz2": "https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.16.1.tar.bz2",
+              "brotli-1.2.0.tar.gz": "https://github.com/google/brotli/archive/refs/tags/v1.2.0.tar.gz",
+              "bzip2-1.0.8.tar.gz": "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
+              "flac-1.5.0.tar.xz": "https://downloads.xiph.org/releases/flac/flac-1.5.0.tar.xz",
+              "fluidsynth-2.5.7.tar.gz": "https://github.com/FluidSynth/fluidsynth/archive/v2.5.7.tar.gz",
+              "glib-2.78.1.tar.xz": "https://download.gnome.org/sources/glib/2.78/glib-2.78.1.tar.xz",
+              "libffi-3.7.1.tar.gz": "https://github.com/libffi/libffi/releases/download/v3.7.1/libffi-3.7.1.tar.gz",
+              "libjpeg-turbo-3.1.4.1.tar.gz": "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.4.1/libjpeg-turbo-3.1.4.1.tar.gz",
+              "pipewire-1.2.7.tar.gz": "https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/1.2.7/pipewire-1.2.7.tar.gz",
+              "libpng-1.6.58.tar.gz": "https://download.sourceforge.net/libpng/libpng-1.6.58.tar.gz",
+              "fftw-3.3.10.tar.gz": "https://www.fftw.org/fftw-3.3.10.tar.gz",
+              "libsamplerate-0.2.2.tar.xz": "https://github.com/libsndfile/libsamplerate/releases/download/0.2.2/libsamplerate-0.2.2.tar.xz",
+              "tiff-4.7.2.tar.gz": "https://download.osgeo.org/libtiff/tiff-4.7.2.tar.gz",
+              "libwebp-1.6.0.tar.gz": "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz",
+              "libxml2-2.15.3.tar.xz": "https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.3.tar.xz",
+              "libxmp-4.7.2.tar.gz": "https://github.com/libxmp/libxmp/releases/download/libxmp-4.7.2/libxmp-4.7.2.tar.gz",
+              "mpg123-1.33.7.tar.bz2": "https://downloads.sourceforge.net/sourceforge/mpg123/mpg123-1.33.7.tar.bz2",
+              "libogg-1.3.6.tar.gz": "https://downloads.xiph.org/releases/ogg/libogg-1.3.6.tar.gz",
+              "libvorbis-1.3.7.tar.gz": "https://downloads.xiph.org/releases/vorbis/libvorbis-1.3.7.tar.gz",
+              "opus-1.6.1.tar.gz": "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz",
+              "opusfile-0.12.tar.gz": "https://downloads.xiph.org/releases/opus/opusfile-0.12.tar.gz",
+              "pulseaudio-14.2.tar.xz": "https://www.freedesktop.org/software/pulseaudio/releases/pulseaudio-14.2.tar.xz",
+              "libsndfile-1.2.2.tar.xz": "https://github.com/libsndfile/libsndfile/releases/download/1.2.2/libsndfile-1.2.2.tar.xz",
+              "wavpack-5.9.0.tar.xz": "https://github.com/dbry/WavPack/releases/download/5.9.0/wavpack-5.9.0.tar.xz",
+              "zlib-ng-2.3.3.tar.gz": "https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz",
+          })
+          checksums = {}
+          for manifest in root.rglob('*.sha512'):
+              for line in manifest.read_text().splitlines():
+                  fields = line.split()
+                  if len(fields) == 2 and len(fields[0]) == 128:
+                      checksums[Path(fields[1].lstrip('*')).name] = fields[0]
+          results = []
+          for name, url in urls.items():
+              record = dict(name=name, url=url, success=False)
+              try:
+                  with urllib.request.urlopen(url, timeout=120) as response:
+                      data = response.read()
+                  assert hashlib.sha512(data).hexdigest() == checksums[name], 'Upstream recipe checksum mismatch'
+                  (dest / name).write_bytes(data)
+                  record.update(success=True, sha512=checksums[name], sha256=hashlib.sha256(data).hexdigest())
+              except Exception as exc:
+                  record['error'] = str(exc)
+              results.append(record)
+          (dest / 'results.json').write_text(json.dumps(results, indent=2))
+          PY
+
+      - name: Record NumPy and Python native runtime provenance
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import contextlib, io, json, ssl, sys, sysconfig, tkinter, zlib, pyexpat
+          import numpy as np
+          from pathlib import Path
+          root = Path('licensing')
+          output = io.StringIO()
+          with contextlib.redirect_stdout(output):
+              np.show_config()
+              np.show_runtime()
+          (root / 'numpy-runtime.txt').write_text(output.getvalue(), encoding='utf-8')
+          tcl = tkinter.Tcl()
+          info = dict(python=sys.version, executable=sys.executable,
+                      base_prefix=sys.base_prefix, openssl=ssl.OPENSSL_VERSION,
+                      tcl=tcl.eval('info patchlevel'), tk_compile_version=tkinter.TkVersion,
+                      zlib_compile=zlib.ZLIB_VERSION, zlib_runtime=zlib.ZLIB_RUNTIME_VERSION,
+                      expat=pyexpat.EXPAT_VERSION, numpy=np.__version__,
+                      config={k:str(v) for k,v in sysconfig.get_config_vars().items()})
+          (root / 'python-native-runtime.json').write_text(json.dumps(info,indent=2), encoding='utf-8')
+          PY
+
+      - name: Install certificate parser for licensing audit
+        shell: bash
+        run: python -m pip install cryptography
+
+      - name: Collect version-matched Python and NumPy native source candidates
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import json, hashlib, urllib.request, subprocess, re, tempfile
+          from pathlib import Path
+          root = Path('licensing')
+          out = root / 'source' / 'runtime-native'
+          out.mkdir(parents=True, exist_ok=True)
+          info = json.loads((root / 'python-native-runtime.json').read_text())
+          ssl = info['openssl'].split()[1]
+          tcl = info['tcl']
+          zlib = info['zlib_runtime']
+          expat = info['expat'].split('_')[-1]
+          urls = {
+              'openssl-'+ssl+'.tar.gz': 'https://github.com/openssl/openssl/releases/download/openssl-'+ssl+'/openssl-'+ssl+'.tar.gz',
+              'tcl'+tcl+'-src.tar.gz': 'https://downloads.sourceforge.net/tcl/tcl'+tcl+'-src.tar.gz',
+              'tk'+tcl+'-src.tar.gz': 'https://downloads.sourceforge.net/tcl/tk'+tcl+'-src.tar.gz',
+              'zlib-'+zlib+'.tar.gz': 'https://zlib.net/fossils/zlib-'+zlib+'.tar.gz',
+              'expat-'+expat+'.tar.xz': 'https://github.com/libexpat/libexpat/releases/download/R_'+expat.replace('.','_')+'/expat-'+expat+'.tar.xz',
+          }
+          results = []
+          for name,url in urls.items():
+              try:
+                  with urllib.request.urlopen(url, timeout=120) as response:
+                      data = response.read()
+                  (out/name).write_bytes(data)
+                  results.append(dict(name=name,url=url,sha256=hashlib.sha256(data).hexdigest(),status='downloaded candidate'))
+              except Exception as e:
+                  results.append(dict(name=name,url=url,status='failed',error=str(e)))
+          report = (root/'numpy-runtime.txt').read_text()
+          match = re.search(r'"name": "scipy-openblas".*?"version": "([^"]+)"',report,re.S)
+          if match:
+              version = match.group(1)
+              try:
+                  with tempfile.TemporaryDirectory() as tmp:
+                      tree = Path(tmp)/'openblas-libs'
+                      import sys
+                      project = 'scipy-openblas64'
+                      with urllib.request.urlopen('https://pypi.org/pypi/'+project+'/'+version+'/json',timeout=60) as response:
+                          release = json.load(response)
+                      wheels = [x for x in release['urls'] if ('win_amd64' in x['filename'] if sys.platform == 'win32' else 'manylinux' in x['filename'] and 'x86_64' in x['filename'])]
+                      if len(wheels) != 1:
+                          raise RuntimeError('Ambiguous OpenBLAS wheel selection')
+                      wheel = wheels[0]
+                      url = 'https://pypi.org/integrity/'+project+'/'+version+'/'+wheel['filename']+'/provenance'
+                      with urllib.request.urlopen(url,timeout=60) as response:
+                          provenance = json.load(response)
+                      (out/'openblas-wheel-provenance.json').write_text(json.dumps(provenance,indent=2))
+                      import base64
+                      from cryptography import x509
+                      from cryptography.x509.oid import ObjectIdentifier
+                      revisions = set()
+                      for bundle in provenance.get('attestation_bundles',[]):
+                          publisher = bundle.get('publisher',{})
+                          if publisher.get('repository','').lower() != 'macpython/openblas-libs':
+                              continue
+                          for attestation in bundle.get('attestations',[]):
+                              encoded = attestation.get('verification_material',{}).get('certificate')
+                              if not encoded:
+                                  continue
+                              cert = x509.load_der_x509_certificate(base64.b64decode(encoded))
+                              extension = cert.extensions.get_extension_for_oid(ObjectIdentifier('1.3.6.1.4.1.57264.1.13'))
+                              raw = extension.value.value
+                              match_sha = re.search(rb'[0-9a-f]{40}',raw)
+                              if match_sha:
+                                  revisions.add(match_sha.group().decode('ascii'))
+                      if len(revisions) != 1:
+                          raise RuntimeError('No unique publisher commit in wheel provenance')
+                      revision = revisions.pop()
+                      subprocess.run(['git','init',str(tree)],check=True)
+                      subprocess.run(['git','-C',str(tree),'fetch','--depth','1','https://github.com/MacPython/openblas-libs.git',revision],check=True)
+                      subprocess.run(['git','-C',str(tree),'checkout','--detach','FETCH_HEAD'],check=True)
+                      subprocess.run(['git','-C',str(tree),'submodule','update','--init','--recursive'],check=True)
+                      revision = subprocess.check_output(['git','-C',str(tree),'rev-parse','HEAD'],text=True).strip()
+                      submodules = subprocess.check_output(['git','-C',str(tree),'submodule','status','--recursive'],text=True)
+                      import tarfile
+                      archive = out/('openblas-libs-'+version+'.tar.gz')
+                      with tarfile.open(archive,'w:gz') as tar:
+                          tar.add(tree,arcname='openblas-libs',filter=lambda x: None if '.git' in Path(x.name).parts else x)
+                      results.append(dict(name=archive.name,revision=revision,submodules=submodules,sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),status='tagged build source candidate'))
+              except Exception as e:
+                  results.append(dict(name='openblas-libs-'+version,status='failed',error=str(e)))
+          (out/'results.json').write_text(json.dumps(results,indent=2),encoding='utf-8')
+          PY
+
+      - name: Match packaged native binaries to original distribution wheels
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import hashlib, json, subprocess, sys, tempfile, zipfile
+          from pathlib import Path
+          import importlib.metadata as md
+          root = Path('licensing')
+          inventory = json.loads((root/'native-binaries.json').read_text())
+          if isinstance(inventory, dict):
+              inventory = inventory.get('binaries', [])
+          matches = {}
+          wheels = []
+          with tempfile.TemporaryDirectory() as tmp:
+              for project in ('pygame-ce','numpy','pyinstaller'):
+                  version = md.version(project)
+                  folder = Path(tmp)/project
+                  folder.mkdir()
+                  subprocess.run([sys.executable,'-m','pip','download','--no-deps','--only-binary=:all:','--dest',str(folder),project+'=='+version],check=True)
+                  wheel = next(folder.glob('*.whl'))
+                  wheels.append(dict(project=project,version=version,filename=wheel.name,sha256=hashlib.sha256(wheel.read_bytes()).hexdigest()))
+                  with zipfile.ZipFile(wheel) as z:
+                      for item in z.infolist():
+                          if item.is_dir():
+                              continue
+                          digest = hashlib.sha256(z.read(item)).hexdigest()
+                          matches.setdefault(digest,[]).append(dict(project=project,wheel=wheel.name,member=item.filename))
+          rows = [dict(binary=b, wheel_matches=matches.get(b.get('sha256'),[])) for b in inventory]
+          (root/'wheel-binary-correspondence.json').write_text(json.dumps(dict(wheels=wheels,binaries=rows),indent=2),encoding='utf-8')
+          PY
+
+      - name: Match Windows native DLLs to upstream prebuilt packages
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import hashlib, json, runpy, tempfile, urllib.request, zipfile
+          from pathlib import Path
+          root = Path('licensing')
+          dest = root/'windows-prebuilt-provenance'
+          dest.mkdir(exist_ok=True)
+          recipe = Path('pygame-upstream-review/buildconfig/download_win_prebuilt.py')
+          urls = runpy.run_path(str(recipe))['get_urls'](x86=False,x64=True)
+          records = json.loads((root/'native-binaries.json').read_text())
+          index = {}
+          packages = []
+          with tempfile.TemporaryDirectory() as tmp:
+              for url, expected in urls:
+                  if 'SDL3' in url:
+                      continue
+                  name = url.rsplit('/',1)[-1]
+                  p = Path(tmp)/name
+                  urllib.request.urlretrieve(url,p)
+                  data = p.read_bytes()
+                  assert hashlib.sha1(data).hexdigest() == expected, name
+                  packages.append(dict(url=url,sha1=expected,sha256=hashlib.sha256(data).hexdigest()))
+                  with zipfile.ZipFile(p) as z:
+                      for member in z.namelist():
+                          if 'prebuilt-x64-pygame-2.1.4-20220319_2' in name:
+                              base = Path(member).name.lower()
+                              if base in ('freetype.h','ftoption.h','ftconfig.h','portmidi.h','porttime.h','freetype.dll','portmidi.dll') and not member.endswith('/'):
+                                  payload = z.read(member)
+                                  target = dest/'legacy-evidence'/Path(member)
+                                  target.parent.mkdir(parents=True,exist_ok=True)
+                                  target.write_bytes(payload)
+                                  if base.endswith('.h'):
+                                      for line in payload.decode('utf-8',errors='replace').splitlines():
+                                          if any(t in line.lower() for t in ('freetype_major','freetype_minor','freetype_patch','version','revision','copyright')):
+                                              print(member,line)
+                                  else:
+                                      import re
+                                      for match in re.findall(rb'[ -~]{8,}',payload):
+                                          if any(t in match.lower() for t in (b'freetype',b'portmidi',b'.pdb',b'version',b'revision')):
+                                              print(member,match.decode('ascii'))
+                          if member.lower().endswith('.dll'):
+                              digest = hashlib.sha256(z.read(member)).hexdigest()
+                              index.setdefault(digest,[]).append(dict(package=name,member=member))
+                          elif not member.endswith('/') and any(t in Path(member).name.lower() for t in ('license','copying','copyright','version','readme')):
+                              target = dest/name/Path(member)
+                              if '..' not in target.parts and not Path(member).is_absolute():
+                                  target.parent.mkdir(parents=True,exist_ok=True)
+                                  target.write_bytes(z.read(member))
+          rows = [dict(binary=r,prebuilt_matches=index.get(r.get('sha256'),[])) for r in records if r['name'].lower().endswith('.dll')]
+          (dest/'correspondence.json').write_text(json.dumps(dict(packages=packages,binaries=rows),indent=2),encoding='utf-8')
+          for row in rows:
+              print(row['binary']['name'],json.dumps(row['prebuilt_matches']))
+          print('Prebuilt DLL matches:',sum(bool(r['prebuilt_matches']) for r in rows),'of',len(rows))
+          PY
+
+      - name: Audit Microsoft runtime redistribution provenance
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path('licensing')
+          records = json.loads((root/'native-binaries.json').read_text())
+          pf = Path(os.environ['ProgramFiles(x86)'])
+          sdk = pf/'Windows Kits'/'10'/'Redist'
+          vs = pf/'Microsoft Visual Studio'
+          candidates = {}
+          for base in (sdk, vs):
+              if not base.exists():
+                  continue
+              for p in base.rglob('*.dll'):
+                  parts = [x.lower() for x in p.parts]
+                  if 'x64' not in parts or not any(x in ('redist','redist.txt','msvc') for x in parts):
+                      continue
+                  if base == vs and 'redist' not in parts:
+                      continue
+                  candidates.setdefault(p.name.lower(),[]).append(p)
+          rows = []
+          for r in records:
+              name = Path(r['name']).name.lower()
+              if not name.startswith(('api-ms-win-','ucrtbase','vcruntime','msvcp','concrt','vcomp')):
+                  continue
+              matches = [str(p) for p in candidates.get(name,[]) if hashlib.sha256(p.read_bytes()).hexdigest() == r['sha256']]
+              rows.append(dict(binary=r,official_redist_hash_matches=matches,status='matching redistributable candidate' if matches else 'unresolved'))
+          (root/'microsoft-runtime-audit.json').write_text(json.dumps(rows,indent=2),encoding='utf-8')
+          PY
+
+      - name: Archive legacy Windows FreeType source and PortMidi notices
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: app
+        run: |
+          set -euo pipefail
+          dest="$PWD/licensing/source/windows-legacy"
+          mkdir -p "$dest"
+          git clone --depth 1 --branch VER-2-11-1 https://github.com/freetype/freetype.git "$RUNNER_TEMP/freetype-legacy"
+          git -C "$RUNNER_TEMP/freetype-legacy" rev-parse HEAD > "$dest/freetype-revision.txt"
+          git -C "$RUNNER_TEMP/freetype-legacy" submodule update --init --recursive
+          git -C "$RUNNER_TEMP/freetype-legacy" submodule status --recursive > "$dest/freetype-submodules.txt"
+          tar --exclude=.git -czf "$dest/freetype-2.11.1.tar.gz" -C "$RUNNER_TEMP/freetype-legacy" .
+          cp licensing/windows-prebuilt-provenance/legacy-evidence/prebuilt-x64/include/portmidi.h "$dest/portmidi-original-header.h"
+          printf '%s\n' 'FreeType 2.11.1 identified by original header and DLL debug path; local modifications not established.' 'PortMidi original permissive license retained in header; exact revision unknown.' > "$dest/README.txt"
+          cd "$dest"
+          sha256sum freetype-2.11.1.tar.gz portmidi-original-header.h > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Record macOS native dependency recipe correspondence
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import json, hashlib, re
+          from pathlib import Path
+          root = Path('licensing')
+          upstream = Path('pygame-upstream-review')
+          recipe = upstream/'buildconfig/macdependencies/build_mac_deps.sh'
+          base = upstream/'buildconfig/manylinux-build/docker_base'
+          rows = []
+          for line in recipe.read_text().splitlines():
+              match = re.match(r'^bash\s+(\S+\.sh)',line)
+              if not match:
+                  continue
+              script = base/match.group(1)
+              if not script.is_file():
+                  continue
+              manifests = [dict(path=str(p.relative_to(upstream)),contents=p.read_text()) for p in sorted(script.parent.glob('*.sha512'))]
+              rows.append(dict(script=str(script.relative_to(upstream)),sha256=hashlib.sha256(script.read_bytes()).hexdigest(),manifests=manifests))
+          (root/'macos-native-recipe-correspondence.json').write_text(json.dumps(dict(recipe_sha256=hashlib.sha256(recipe.read_bytes()).hexdigest(),recipes=rows,status='recipe evidence; binary build provenance not independently established'),indent=2))
+          PY
+
+      - name: Verify macOS wheel publisher revision and recipe source coverage
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import json, hashlib, urllib.request, base64, re
+          from pathlib import Path
+          from cryptography import x509
+          from cryptography.x509.oid import ObjectIdentifier
+          root = Path('licensing')
+          wheel = next(w for w in json.loads((root/'wheel-binary-correspondence.json').read_text())['wheels'] if w['project']=='pygame-ce')
+          report = dict(wheel=wheel)
+          try:
+              url = 'https://pypi.org/integrity/pygame-ce/'+wheel['version']+'/'+wheel['filename']+'/provenance'
+              with urllib.request.urlopen(url,timeout=60) as response:
+                  provenance = json.load(response)
+              (root/'pygame-wheel-publisher-provenance.json').write_text(json.dumps(provenance,indent=2))
+              revisions = set()
+              for bundle in provenance.get('attestation_bundles',[]):
+                  if bundle.get('publisher',{}).get('repository','').lower() != 'pygame-community/pygame-ce':
+                      continue
+                  for attestation in bundle.get('attestations',[]):
+                      cert = x509.load_der_x509_certificate(base64.b64decode(attestation['verification_material']['certificate']))
+                      raw = cert.extensions.get_extension_for_oid(ObjectIdentifier('1.3.6.1.4.1.57264.1.13')).value.value
+                      revisions.update(x.decode() for x in re.findall(rb'[0-9a-f]{40}',raw))
+              revision = json.loads((root/'source/pygame-upstream/revision.json').read_text())['revision']
+              report.update(publisher_revisions=sorted(revisions),archived_revision=revision,revision_matches=revisions=={revision})
+          except Exception as exc:
+              report['provenance_error']=str(exc)
+          recipes = json.loads((root/'macos-native-recipe-correspondence.json').read_text())['recipes']
+          sources = root/'source/pygame-native'
+          coverage = []
+          for recipe in recipes:
+              for manifest in recipe['manifests']:
+                  for line in manifest['contents'].splitlines():
+                      fields = line.split()
+                      if len(fields)!=2 or len(fields[0])!=128:
+                          continue
+                      name = Path(fields[1].lstrip('*')).name
+                      p = sources/name
+                      coverage.append(dict(recipe=recipe['script'],source=name,verified=p.is_file() and hashlib.sha512(p.read_bytes()).hexdigest()==fields[0]))
+          report['recipe_source_coverage']=coverage
+          report['status']='publisher metadata and source checksum evidence; not a reproducible binary build verification'
+          (root/'macos-source-verification.json').write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2))
+          PY
+
+      - name: Preserve rebuild inputs and test modified-library packaging
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import shutil, subprocess, sys, json
+          from pathlib import Path
+          out = Path('licensing/rebuild')
+          out.mkdir(parents=True,exist_ok=True)
+          shutil.copy2('Wampa64.spec',out/'Wampa64.spec')
+          shutil.copy2('../Wampa64_D11D_macOS_Build_Source.zip',out/'Wampa64_D11D_macOS_Build_Source.zip')
+          shutil.copy2('../.github/workflows/build.yml',out/'build.yml')
+          shutil.copy2('requirements.txt',out/'requirements.txt')
+          shutil.copy2('licensing/installed-versions.txt',out/'installed-versions.txt')
+          script = """import argparse, subprocess, sys
+          from pathlib import Path
+          p = argparse.ArgumentParser()
+          p.add_argument('--wheel', required=True, help='Path to locally rebuilt compatible library wheel')
+          p.add_argument('--spec', default='Wampa64.spec')
+          p.add_argument('--dist', default='dist-modified')
+          a = p.parse_args()
+          subprocess.check_call([sys.executable,'-m','pip','install','--no-deps','--force-reinstall',str(Path(a.wheel).resolve())])
+          subprocess.check_call([sys.executable,'-m','PyInstaller','--clean','--noconfirm','--distpath',a.dist,'--workpath','build-modified',a.spec])
+          """
+          (out/'rebuild.py').write_text(script)
+          (out/'README.txt').write_text("""Modified-library rebuilding
+          Extract Wampa64_D11D_macOS_Build_Source.zip and enter its enclosed source directory. Use the matching
+          operating system, architecture and Python version in installed-versions.txt.
+          Follow build.yml for compiler, native dependencies, codec build and Python
+          dependency setup. Use the archived platform-specific Wampa64.spec, reviewing
+          any absolute runner paths and replacing them with local equivalents.
+          Build your modified library from the supplied source and recipes into a
+          compatible wheel. Copy rebuild.py and the spec into the extracted application
+          directory and run: python rebuild.py --wheel /path/to/modified.whl
+          The rebuilt application is written to dist-modified. For a native dependency,
+          rebuild its parent wheel with the modified native library before this step.
+          No permission is withheld for modification or reverse engineering necessary
+          to debug modifications to LGPL-covered libraries.
+          The packaging test below is a Python-level Pygame modification test only;
+          it does not establish successful replacement of every native library.
+          """)
+          import pygame
+          package = Path(pygame.__file__)
+          original = package.read_bytes()
+          try:
+              package.write_bytes(original+b'\nWAMPA64_REBUILD_TEST_MARKER = "modified-library-test"\n')
+              subprocess.check_call([sys.executable,'-c','import pygame; assert pygame.WAMPA64_REBUILD_TEST_MARKER == "modified-library-test"'])
+              subprocess.check_call([sys.executable,'-m','PyInstaller','--clean','--noconfirm','--distpath','dist-rebuild-test','--workpath','build-rebuild-test','Wampa64.spec'])
+              (out/'packaging-test.json').write_text(json.dumps(dict(modified_pygame_import=True,modified_environment_packaging=True,native_replacement_tested=False),indent=2))
+          finally:
+              package.write_bytes(original)
+          PY
+
+      - name: Test replacement of compiled SDL library in frozen application
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import os, sys, subprocess, json, hashlib, tempfile
+          from pathlib import Path
+          import importlib.util
+          root = Path('licensing/rebuild')
+          package = Path(importlib.util.find_spec('pygame').origin).parent
+          candidates = [p for p in package.rglob('*') if p.is_file() and ('sdl2' in p.name.lower() or 'sdl-2' in p.name.lower()) and ('mixer' in p.name.lower()) and (p.name.lower().endswith(('.dll','.dylib')) or '.so' in p.name)]
+          if not candidates and sys.platform.startswith('linux'):
+              candidates = list((Path(os.environ['RUNNER_TEMP'])/'mixer-install/lib').glob('libSDL2_mixer*.so*'))
+          candidates = [p for p in candidates if not p.is_symlink()]
+          if not candidates:
+              raise RuntimeError('No SDL_mixer replacement candidate')
+          library = candidates[0]
+          original = library.read_bytes()
+          marker = b'WAMPA64_NATIVE_REPLACEMENT_TEST'
+          # A trailing marker changes the binary bytes without changing its ABI.
+          # This tests loading a replacement binary, not recompilation from source.
+          with tempfile.TemporaryDirectory() as tmp:
+              t = Path(tmp)
+              probe = t/'probe.py'
+              probe.write_text("import os, pygame, io, wave\nos.environ['SDL_AUDIODRIVER']='dummy'\npygame.mixer.init()\nb=io.BytesIO()\nwith wave.open(b,'wb') as w:\n w.setparams((1,2,22050,0,'NONE','not compressed')); w.writeframes(bytes(4410))\npygame.mixer.Sound(io.BytesIO(b.getvalue())).play()\nprint('NATIVE_AUDIO_OK',pygame.mixer.get_sdl_mixer_version(),flush=True)\npygame.mixer.quit()\n")
+              probe.write_text(probe.read_text()+"""
+          import ctypes, sys, hashlib, json
+          from pathlib import Path
+          paths = []
+          if sys.platform == 'win32':
+              from ctypes import wintypes
+              k = ctypes.WinDLL('kernel32',use_last_error=True)
+              ps = ctypes.WinDLL('psapi',use_last_error=True)
+              k.GetCurrentProcess.restype = wintypes.HANDLE
+              process = k.GetCurrentProcess()
+              modules = (wintypes.HMODULE*2048)()
+              needed = wintypes.DWORD()
+              ps.EnumProcessModules.argtypes = [wintypes.HANDLE,ctypes.POINTER(wintypes.HMODULE),wintypes.DWORD,ctypes.POINTER(wintypes.DWORD)]
+              ps.GetModuleFileNameExW.argtypes = [wintypes.HANDLE,wintypes.HMODULE,wintypes.LPWSTR,wintypes.DWORD]
+              assert ps.EnumProcessModules(process,modules,ctypes.sizeof(modules),ctypes.byref(needed))
+              for module in modules[:needed.value//ctypes.sizeof(wintypes.HMODULE)]:
+                  buf = ctypes.create_unicode_buffer(32768)
+                  if ps.GetModuleFileNameExW(process,module,buf,len(buf)):
+                      paths.append(buf.value)
+          elif sys.platform == 'darwin':
+              dyld = ctypes.CDLL(None)
+              dyld._dyld_image_count.restype = ctypes.c_uint32
+              dyld._dyld_get_image_name.argtypes = [ctypes.c_uint32]
+              dyld._dyld_get_image_name.restype = ctypes.c_char_p
+              paths = [os.fsdecode(dyld._dyld_get_image_name(i)) for i in range(dyld._dyld_image_count()) if dyld._dyld_get_image_name(i)]
+          else:
+              paths = [line.split(None,5)[-1].strip() for line in Path('/proc/self/maps').read_text().splitlines() if len(line.split(None,5))==6]
+          loaded = {}
+          for name in paths:
+              p = Path(name)
+              if 'sdl' in p.name.lower() and 'mixer' in p.name.lower() and p.is_file():
+                  loaded[str(p.resolve())] = hashlib.sha256(p.read_bytes()).hexdigest()
+          print('LOADED_MIXER_JSON='+json.dumps(loaded),flush=True)
+          """)
+              try:
+                  replacement = t/library.name
+                  replacement.write_bytes(original+marker)
+                  subprocess.check_call([sys.executable,'-m','PyInstaller','--clean','--noconfirm','--onedir','--name','native-probe','--distpath',str(t/'dist'),'--workpath',str(t/'build'),'--specpath',str(t),'--add-binary',str(library)+os.pathsep+'.',str(probe)])
+                  folder=t/'dist/native-probe'
+                  exe=folder/('native-probe.exe' if sys.platform=='win32' else 'native-probe')
+                  copies=[p for p in folder.rglob(library.name) if p.is_file()]
+                  if not copies:
+                      raise RuntimeError('Replacement library absent from frozen probe')
+                  before = {str(p.resolve()):hashlib.sha256(p.read_bytes()).hexdigest() for p in copies}
+                  for copy in copies:
+                      if not copy.is_symlink():
+                          if sys.platform == 'darwin':
+                              # Mach-O signatures require a valid linkedit layout.
+                              # Change the image UUID in-place rather than append bytes.
+                              import struct, uuid
+                              data = bytearray(copy.read_bytes())
+                              assert data[:4] == b'\xcf\xfa\xed\xfe', 'Expected thin little-endian Mach-O'
+                              offset = 32
+                              changed = False
+                              for _ in range(struct.unpack_from('<I',data,16)[0]):
+                                  cmd,size = struct.unpack_from('<II',data,offset)
+                                  if cmd == 0x1b:
+                                      data[offset+8:offset+24] = uuid.uuid4().bytes
+                                      changed = True
+                                      break
+                                  offset += size
+                              assert changed, 'Mach-O UUID command missing'
+                              copy.write_bytes(data)
+                              subprocess.check_call(['codesign','--force','--sign','-',str(copy)])
+                              subprocess.check_call(['codesign','--verify','--strict',str(copy)])
+                          else:
+                              with copy.open('ab') as handle:
+                                  handle.write(marker)
+                  result=subprocess.run([str(exe)],capture_output=True,text=True,timeout=60,check=True)
+                  assert 'NATIVE_AUDIO_OK' in result.stdout
+                  after = {str(p.resolve()):hashlib.sha256(p.read_bytes()).hexdigest() for p in copies}
+                  loaded = json.loads(next(line.split('=',1)[1] for line in result.stdout.splitlines() if line.startswith('LOADED_MIXER_JSON=')))
+                  assert loaded, 'No loaded SDL_mixer image identified'
+                  assert all(p in after and h==after[p] and h!=before[p] for p,h in loaded.items()), (loaded,before,after)
+                  (root/'native-replacement-test.json').write_text(json.dumps(dict(library=str(library),original_sha256=hashlib.sha256(original).hexdigest(),replacement_sha256=after,loaded_library_sha256=loaded,packaged_copies=[str(p.relative_to(folder)) for p in copies],probe_output=result.stdout,scope='frozen audio probe with loaded library identity verified; not full GUI execution'),indent=2))
+              finally:
+                  pass
+          PY
+
+      - name: Check rebuilt Wampa64 GUI startup
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import os, sys, subprocess, json, time
+          from pathlib import Path
+          base = Path('dist-rebuild-test').resolve()
+          if sys.platform == 'darwin':
+              exe = base/'Wampa64.app/Contents/MacOS/Wampa64'
+          elif sys.platform == 'win32':
+              exe = base/'Wampa64.exe'
+          else:
+              exe = base/'Wampa64'
+          assert exe.is_file(), str(exe)
+          env = dict(os.environ, SDL_AUDIODRIVER='dummy')
+          cmd = [str(exe)]
+          if sys.platform.startswith('linux'):
+              cmd = ['xvfb-run','-a']+cmd
+          out = Path('licensing/rebuild')
+          with (out/'gui-startup.log').open('w') as log:
+              process = subprocess.Popen(cmd,env=env,stdout=log,stderr=subprocess.STDOUT)
+              try:
+                  time.sleep(15)
+                  assert process.poll() is None, 'Rebuilt GUI exited early: '+str(process.returncode)
+                  (out/'gui-startup-test.json').write_text(json.dumps(dict(executable=str(exe.relative_to(base)),survived_seconds=15,scope='process startup smoke test; no visual or ROM round-trip verification'),indent=2))
+              finally:
+                  if process.poll() is None:
+                      process.terminate()
+                      try:
+                          process.wait(timeout=10)
+                      except subprocess.TimeoutExpired:
+                          process.kill()
+                          process.wait()
+          PY
+
+      - name: Reconcile final native binary inventory with source evidence
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          from PyInstaller.archive.readers import CArchiveReader
+          root = Path('licensing')
+          def load(name, default):
+              p = root/name
+              return json.loads(p.read_text()) if p.exists() else default
+          def norm(s):
+              return s.replace(chr(92),'/').lower()
+          records = load('native-source-mapping.json',[])
+          index = {}
+          for r in records:
+              index.setdefault(norm(r['name']),[]).append(r)
+          def native_format(data):
+              if data[:4] == b'\x7fELF':
+                  return 'ELF'
+              if data[:2] == b'MZ' and len(data)>=64:
+                  offset = int.from_bytes(data[60:64],'little')
+                  if data[offset:offset+4] == bytes.fromhex('50450000'):
+                      return 'PE'
+              if data[:4].hex() in ('cffaedfe','feedfacf','cafebabe','cafebabf','bebafeca','bfbafeca'):
+                  return 'Mach-O'
+              return None
+          # Include the explicitly inserted CRT, which is absent from Analysis.
+          if sys.platform == 'win32':
+              for name, origin in load('microsoft-redist-origin.json',{}).items():
+                  index.setdefault(norm(name),[]).append(dict(name=name,source=origin['path'],sha256=origin['sha256'],provider='Microsoft Visual Studio Redistributable'))
+          actual = []
+          if sys.platform == 'darwin':
+              base = Path('dist/Wampa64.app')
+              for p in base.rglob('*'):
+                  if p.is_file() and not p.is_symlink():
+                      with p.open('rb') as f:
+                          magic = f.read(4).hex()
+                      if magic in ('cffaedfe','feedfacf','cafebabe','cafebabf','bebafeca'):
+                          actual.append((p.relative_to(base).as_posix(),hashlib.sha256(p.read_bytes()).hexdigest()))
+          else:
+              exe = 'dist/Wampa64.exe' if sys.platform == 'win32' else 'dist/Wampa64'
+              archive = CArchiveReader(exe)
+              for name, entry in archive.toc.items():
+                  if entry[-1] == 'b':
+                      data = archive.extract(name)
+                      if native_format(data):
+                          actual.append((name,hashlib.sha256(data).hexdigest()))
+          assert actual, 'Empty final binary inventory'
+          result = []
+          for name,digest in actual:
+              key = norm(name)
+              if sys.platform == 'darwin':
+                  key = key.removeprefix('contents/frameworks/').replace('__dot__','.')
+              candidates = index.get(key,[])
+              if sys.platform == 'darwin' and name == 'Contents/MacOS/Wampa64':
+                  result.append(dict(name=name,packaged_sha256=digest,exact_input_matches=[],other_input_candidates=[],status='application-launcher-pyinstaller'))
+                  continue
+              if not candidates:
+                  candidates = [r for r in records if norm(r['name']).split('/')[-1]==norm(name).split('/')[-1]]
+              exact = [r for r in candidates if r['sha256']==digest]
+              # Name correspondence is not a cryptographic match. Preserve both
+              # categories so signing, stripping and relocation are not mistaken
+              # for proof of source correspondence.
+              unique = {r['sha256'] for r in candidates}
+              # Verify the immutable executable text section of Mach-O inputs.
+              # Code signing and load-command relocation may change other bytes.
+              text_matches = []
+              if sys.platform == 'darwin' and not exact:
+                  import subprocess
+                  def text_section(p):
+                      q = subprocess.run(['otool','-arch',__import__('platform').machine(),'-s','__TEXT','__text',str(p)],capture_output=True,text=True)
+                      if q.returncode:
+                          return None
+                      lines = []
+                      for line in q.stdout.splitlines():
+                          parts = line.split()
+                          if len(parts)>1 and all(c in '0123456789abcdefABCDEF' for c in parts[0]):
+                              lines.append(''.join(parts[1:]))
+                      return ''.join(lines) or None
+                  final_text = text_section(Path('dist/Wampa64.app')/name)
+                  for r in candidates:
+                      if final_text and final_text == text_section(r['source']):
+                          text_matches.append(r)
+
+              status = 'exact-input-match' if exact else ('unique-input-candidate-transformed-or-unverified' if len(unique)==1 else ('ambiguous-input-candidates' if candidates else 'no-input-candidate'))
+              if text_matches:
+                  status = 'mach-o-executable-text-match'
+              result.append(dict(name=name,packaged_sha256=digest,exact_input_matches=exact,executable_text_matches=text_matches,other_input_candidates=[r for r in candidates if r not in exact],status=status))
+          (root/'final-native-source-reconciliation.json').write_text(json.dumps(result,indent=2))
+          from collections import Counter
+          counts = dict(Counter(r['status'] for r in result))
+          (root/'final-native-reconciliation-summary.json').write_text(json.dumps(counts,indent=2))
+          print('Final native inventory:',len(result),'classification:',json.dumps(counts,sort_keys=True))
+          PY
+
+      - name: Verify macOS LGPL audio source and recipe coverage
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import json, tarfile, zipfile
+          from pathlib import Path
+          root = Path('licensing')
+          report = json.loads((root/'macos-source-verification.json').read_text())
+          inventory = json.loads((root/'final-native-source-reconciliation.json').read_text())
+          rows = []
+          for component in ('fluidsynth','sndfile','mpg123'):
+              binaries = [r for r in inventory if Path(r['name']).name.lower().startswith('lib'+component+'.')]
+              coverage = [r for r in report['recipe_source_coverage'] if component in r['source'].lower()]
+              sources = []
+              for r in coverage:
+                  p = root/'source/pygame-native'/r['source']
+                  notices = []
+                  if p.is_file():
+                      if tarfile.is_tarfile(p):
+                          with tarfile.open(p) as z:
+                              notices = [n for n in z.getnames() if Path(n).name.lower().startswith(('copying','license','licence'))]
+                      elif zipfile.is_zipfile(p):
+                          with zipfile.ZipFile(p) as z:
+                              notices = [n for n in z.namelist() if Path(n).name.lower().startswith(('copying','license','licence'))]
+                  sources.append(dict(**r,license_members=notices))
+              rows.append(dict(component=component,binaries=binaries,sources=sources,publisher_revision_matches=report.get('revision_matches',False),source_recipe_verified=bool(sources) and all(r['verified'] for r in sources)))
+          (root/'macos-lgpl-audio-coverage.json').write_text(json.dumps(rows,indent=2))
+          for r in rows:
+              print(r['component'], 'binaries:',len(r['binaries']),'source recipe verified:',r['source_recipe_verified'],'license members:',sum(len(s['license_members']) for s in r['sources']))
+          PY
+
+      - name: Extract notices from all collected source archives
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          import hashlib, json, tarfile, zipfile, re
+          from pathlib import Path
+          root = Path('licensing')
+          out = root/'complete-source-notices'
+          rows = []
+          def wanted(name):
+              return bool(re.match(r'(?i)^(copying|licen[cs]e|copyright|notice|authors|legal|patents|ftl)([._-].*|$)',Path(name).name))
+          for p in sorted((root/'source').rglob('*')):
+              if not p.is_file() or not p.name.lower().endswith(('.tar.gz','.tgz','.tar.xz','.tar.bz2','.zip','.tar','.tar.zst')):
+                  continue
+              row = dict(archive=p.relative_to(root).as_posix(),notices=[])
+              def save(name,data):
+                  if not wanted(name):
+                      return
+                  digest = hashlib.sha256(data).hexdigest()
+                  dest = out/digest[:16]/Path(name).name
+                  dest.parent.mkdir(parents=True,exist_ok=True)
+                  dest.write_bytes(data)
+                  row['notices'].append(dict(member=name,file=dest.relative_to(root).as_posix(),sha256=digest))
+              try:
+                  if zipfile.is_zipfile(p):
+                      with zipfile.ZipFile(p) as z:
+                          for n in z.namelist():
+                              if not n.endswith('/') and wanted(n):
+                                  save(n,z.read(n))
+                  elif tarfile.is_tarfile(p):
+                      with tarfile.open(p) as z:
+                          for m in z:
+                              if m.isfile() and wanted(m.name):
+                                  save(m.name,z.extractfile(m).read())
+                  else:
+                      row['review']='unsupported archive format'
+              except Exception as exc:
+                  row['review']=str(exc)
+              rows.append(row)
+          (root/'source-notice-index.json').write_text(json.dumps(rows,indent=2))
+          print('Source archives reviewed:',len(rows),'notice entries:',sum(len(r['notices']) for r in rows),'archives without extracted notices:',sum(not r['notices'] for r in rows))
+          PY
+
+      - name: Test recompilation of modified SDL mixer source
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/modified-mixer-source"
+          tar -xf licensing/source/pygame-local-build/SDL2_mixer-2.8.1.tar.gz -C "$RUNNER_TEMP/modified-mixer-source"
+          src="$RUNNER_TEMP/modified-mixer-source/SDL2_mixer-2.8.1"
+          python - "$src" <<'PY'
+          import sys
+          from pathlib import Path
+          p = Path(sys.argv[1])/'src/mixer.c'
+          s = p.read_text()
+          import re
+          pattern = r'(Mix_Linked_Version\s*\(\s*void\s*\)\s*\{)'
+          s,n = re.subn(pattern,lambda m:m.group(0)+'\n    SDL_Log("WAMPA64_MODIFIED_SOURCE_TEST");',s)
+          assert n == 1, 'Expected one Mix_Linked_Version implementation'
+          p.write_text(s)
+          PY
+          cmake -S "$src" -B "$RUNNER_TEMP/modified-mixer-build" -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/modified-mixer-install" -DCMAKE_INSTALL_LIBDIR=lib -DSDL2MIXER_MIDI=OFF -DSDL2MIXER_MOD=OFF -DSDL2MIXER_OPUS=OFF -DSDL2MIXER_WAVPACK=OFF -DSDL2MIXER_CMD=OFF -DSDL2MIXER_WAVE=ON -DSDL2MIXER_VORBIS=STB -DSDL2MIXER_FLAC=ON -DSDL2MIXER_FLAC_DRFLAC=ON -DSDL2MIXER_MP3=ON -DSDL2MIXER_MP3_MINIMP3=ON -DSDL2MIXER_VENDORED=OFF -DSDL2MIXER_SAMPLES=OFF -DBUILD_SHARED_LIBS=ON 2>&1 | tee licensing/rebuild/modified-source-configure.log
+          cmake --build "$RUNNER_TEMP/modified-mixer-build" --parallel 2 2>&1 | tee licensing/rebuild/modified-source-build.log
+          cmake --install "$RUNNER_TEMP/modified-mixer-build"
+          LD_LIBRARY_PATH="$RUNNER_TEMP/modified-mixer-install/lib:$LD_LIBRARY_PATH" SDL_AUDIODRIVER=dummy python -c "import pygame,io,wave; pygame.mixer.init(); assert pygame.mixer.get_sdl_mixer_version()==(2,8,1); b=io.BytesIO(); w=wave.open(b,'wb'); w.setparams((1,2,22050,0,'NONE','not compressed')); w.writeframes(bytes(4410)); w.close(); pygame.mixer.Sound(io.BytesIO(b.getvalue())).play(); pygame.mixer.quit()" 2>&1 | tee licensing/rebuild/modified-source-runtime.log
+          grep -q WAMPA64_MODIFIED_SOURCE_TEST licensing/rebuild/modified-source-runtime.log
+          cp "$src/src/mixer.c" licensing/rebuild/modified-mixer.c
+
+      - name: Test frozen Wampa64 with source-recompiled SDL mixer
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: app
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/modified-mixer-install/lib:$LD_LIBRARY_PATH"
+          cp Wampa64.spec Wampa64-source-test.spec
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          hook = Path('source-replacement-hook.py')
+          hook.write_text("import pygame\npygame.mixer.get_sdl_mixer_version()\n")
+          p = Path('Wampa64-source-test.spec')
+          s = p.read_text()
+          tree = ast.parse(s)
+          call = next(n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='Analysis')
+          kw = next((k for k in call.keywords if k.arg=='runtime_hooks'),None)
+          if kw is not None:
+              v = kw.value
+              lines = s.splitlines(keepends=True)
+              start = sum(map(len,lines[:v.lineno-1]))+v.col_offset
+              end = sum(map(len,lines[:v.end_lineno-1]))+v.end_col_offset
+              s = s[:start]+"list("+s[start:end]+" or []) + ['source-replacement-hook.py']"+s[end:]
+          else:
+              lines = s.splitlines(keepends=True)
+              end = sum(map(len,lines[:call.end_lineno-1]))+call.end_col_offset-1
+              prefix = s[:end].rstrip()
+              s = prefix+("" if prefix.endswith(',') else ",")+" runtime_hooks=['source-replacement-hook.py']"+s[end:]
+          ast.parse(s)
+          p.write_text(s)
+          PY
+          python -m PyInstaller --clean --noconfirm --distpath dist-source-replacement --workpath build-source-replacement Wampa64-source-test.spec
+          python - <<'PY'
+          import hashlib, os, subprocess, time, json
+          from pathlib import Path
+          from PyInstaller.archive.readers import CArchiveReader
+          exe = Path('dist-source-replacement/Wampa64').resolve()
+          root = Path('licensing/rebuild')
+          libdir = Path(os.environ['RUNNER_TEMP'])/'modified-mixer-install/lib'
+          hashes = {hashlib.sha256(p.read_bytes()).hexdigest() for p in libdir.glob('libSDL2_mixer*.so*') if p.is_file()}
+          archive = CArchiveReader(str(exe))
+          matches = []
+          for name in archive.toc:
+              if 'sdl2_mixer' in name.lower():
+                  digest = hashlib.sha256(archive.extract(name)).hexdigest()
+                  if digest in hashes:
+                      matches.append(dict(member=name,sha256=digest))
+          assert matches, 'Source-recompiled SDL mixer not found in frozen executable'
+          env = dict(os.environ, SDL_AUDIODRIVER='dummy')
+          env.pop('LD_LIBRARY_PATH',None)
+          log = root/'frozen-modified-source-runtime.log'
+          with log.open('wb') as stream:
+              p = subprocess.Popen(['xvfb-run','-a',str(exe)],env=env,stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
+              try:
+                  time.sleep(15)
+                  assert p.poll() is None, 'Rebuilt application exited prematurely'
+                  assert 'WAMPA64_MODIFIED_SOURCE_TEST' in log.read_text(errors='replace'), 'Modified source diagnostic not observed'
+                  (root/'frozen-modified-source-test.json').write_text(json.dumps(dict(archive_matches=matches,gui_startup=True,modified_source_executed=True),indent=2))
+              finally:
+                  import signal
+                  try:
+                      os.killpg(p.pid,signal.SIGTERM)
+                  except ProcessLookupError:
+                      pass
+                  try:
+                      p.wait(timeout=10)
+                  except subprocess.TimeoutExpired:
+                      os.killpg(p.pid,signal.SIGKILL)
+                      p.wait()
+          PY
+
+      - name: Upload licensing inventory for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: licensing-${{ matrix.archive }}
+          path: app/licensing/
+          if-no-files-found: error
+
+      - name: Verify dynamic expansion in final packaged bytecode
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import sys, types
+          from PyInstaller.archive.readers import CArchiveReader
+          exe=Path('dist/Wampa64.app/Contents/MacOS/Wampa64' if sys.platform=='darwin' else 'dist/Wampa64.exe' if sys.platform=='win32' else 'dist/Wampa64')
+          a=CArchiveReader(str(exe))
+          pyz=a.open_embedded_archive(next(n for n in a.toc if n.endswith('.pyz')))
+          def codes(c):
+              yield c
+              for x in c.co_consts:
+                  if isinstance(x,types.CodeType): yield from codes(x)
+          c=pyz.extract('backend.executable_project')
+          rebuild=next(x for x in codes(c) if x.co_name=='rebuild')
+          assert 'growth' in rebuild.co_varnames
+          assert 'Unexpected relocation pointer' in rebuild.co_consts
+          assert 'Compressed executable exceeds original allocation' not in rebuild.co_consts
+          c=pyz.extract('backend.resource_compression')
+          assert any('growth' in x.co_varnames and 'bounds' in x.co_varnames for x in codes(c))
+          print('Packaged dynamic expansion verified:',exe)
+          PY
+
+      - name: Prepare direct download
+        shell: bash
+        working-directory: app
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          mkdir -p release
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            (cd dist && ditto -c -k --sequesterRsrc --keepParent Wampa64.app "../release/${ARCHIVE}.zip")
+          elif [ "${{ runner.os }}" = "Windows" ]; then
+            cp dist/Wampa64.exe release/Wampa64-Windows-x64.exe
+          else
+            cp dist/Wampa64 release/Wampa64-Linux-x64
+          fi
+
+      - name: Upload standalone build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: app/release/*
+          if-no-files-found: error
+
