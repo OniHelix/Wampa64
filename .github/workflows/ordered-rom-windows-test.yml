@@ -165,6 +165,24 @@ jobs:
           PY
           python -m compileall -q backend
 
+      - name: Install tested retail-order decompressor
+        shell: bash
+        working-directory: app
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('backend/resource_project.py')
+          s=p.read_text(encoding='utf-8')
+          a=s.index('def create_parts('); b=s.index('\n def create('.replace(' ','',1),a)
+          s=s[:a]+"def create_parts(rom,manifest,progress=None):\n    import struct, ctypes as C, os, sys\n    import numpy as np\n    from pathlib import Path\n    from . import audio_rebuild as variable\n    def stage(i,d,t,label):\n        if progress: progress(i*1000+round(1000*d/max(t,1)),8000,label)\n    P.check_rom(rom); scenes=P.scene_entries(rom,manifest)\n    m=compact_metadata.template(); body=bytearray(P.SIZE); body[:native_prefix.LENGTH]=rom[:native_prefix.LENGTH]\n    m['native_prefix']={'offset':0,'length':native_prefix.LENGTH}; cursor=native_prefix.LENGTH\n    def put(e,data,capacity=None):\n        nonlocal cursor\n        if H(data)!=e['sha256']: raise ValueError('Resource decode mismatch')\n        n=len(data); cap=n if capacity is None else capacity\n        e.update(offset=cursor,length=n,capacity=cap);body[cursor:cursor+n]=data;cursor+=cap\n    stage(0,0,1,'Decompressing main executable');put(m['executable'],exe.decode(rom));stage(0,1,1,'Decompressing main executable')\n    a=m['audio']; meta=rom[variable.META:variable.BASE];a['metadata_offset']=cursor;body[cursor:cursor+len(meta)]=meta;cursor+=len(meta);a['pcm_offset']=cursor\n    stage(1,0,98,'Decompressing audio metadata')\n    dec=C.CDLL(str(Path(__file__).parent.parent/'native'/('audio_codec.dll' if os.name=='nt' else 'audio_codec.dylib' if sys.platform=='darwin' else 'audio_codec.so'))).decode\n    dec.argtypes=[C.c_void_p,C.c_int,C.c_void_p,C.c_void_p];dec.restype=None\n    for i,e in enumerate(a['samples'],1):\n        off,n,_,loop,book,_=struct.unpack_from('>6I',meta,e['descriptor']);raw=rom[variable.BASE+off:variable.BASE+off+n];frames=n//9\n        if any(x>>4>12 or x&15>=4 for x in raw[:frames*9:9]):raise ValueError('Invalid ADPCM frame')\n        b=np.frombuffer(raw,dtype=np.uint8);c=np.array(struct.unpack_from('>64h',meta,book+8),dtype=np.int16);y=np.empty(frames*16,dtype=np.int16);dec(b.ctypes.data,frames,c.ctypes.data,y.ctypes.data);pcm=y.astype('>i2').tobytes()\n        if H(pcm)!=e['pcm_sha256']:raise ValueError('Audio decode mismatch')\n        e.update(project_offset=cursor,capacity=len(pcm));body[cursor:cursor+len(pcm)]=pcm;cursor+=len(pcm);stage(1,i,98,f'Decompressing audio sample {i} of 98')\n    for i,e in enumerate(m['banks'],2):\n        k=e['name'];label={'C':'texture','D':'tiled image','E':'floating point array'}[k];stage(i,0,1,f'Processing {label}s');data=rom[slice(*BOUNDS[k])]\n        if k=='C':data,tr,_=banks.decode_c(data);assert tr.hex()==m['bank_c_trailer']\n        {'C':banks.parse_c,'D':banks.parse_d,'E':banks.parse_e}[k](data,lambda d,t:stage(i,d,t,f'Processing {label} {d} of {t}'));put(e,data)\n    for i,e in enumerate(m['items']):\n        stage(5,i,32,f'Decompressing scene {i+1} of 32');cursor=P.align(cursor,16 if i==0 else 4096);x=scenes[i];data=P.decode_scene(rom,x['source_start'],x['source_end'],e['encoding']);put(e,data,P.align(cursor+len(data),4096)-cursor);stage(5,i+1,32,f'Decompressing scene {i+1} of 32')\n    stage(6,0,1,'Removing developer messages');source=strip(rom);assert H(source)==m['source_sha256']\n    for o,v in [(0x1f38,m['executable']['offset']),(0x1f3c,a['metadata_offset']),(0x1f40,a['metadata_offset']),(0x1f44,a['pcm_offset']),(0x1f48,a['pcm_offset'])]:struct.pack_into('>I',body,o,v)\n    c,d,e=m['banks'];end=e['offset']+e['length']\n    for o,v in zip(range(0x1f4c,0x1f6c,4),[c['offset'],d['offset'],e['offset'],e['offset'],end,c['offset'],d['offset'],end]):struct.pack_into('>I',body,o,v)\n    for i,e in enumerate(m['items']):struct.pack_into('>I',body,0x1f70+4*i,e['offset']);struct.pack_into('>I',body,0x1ff0+4*i,(struct.unpack_from('>I',rom,0x1ff0+4*i)[0]&0xff000000)|e['length'])\n    stage(7,0,1,'Finishing');return source,body,m\n"+s[b:]
+          p.write_text(s,encoding='utf-8')
+          p=Path('backend/project_api.py')
+          s=p.read_text(encoding='utf-8')
+          assert '    native_prefix.install(body,source,m)' in s
+          p.write_text(s.replace('    native_prefix.install(body,source,m)',"    if 'native_prefix' not in m: native_prefix.install(body,source,m)"),encoding='utf-8')
+          PY
+          python -m compileall -q backend
+
       - name: Build Linux audio codec
         if: runner.os == 'Linux'
         shell: bash
